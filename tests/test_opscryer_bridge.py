@@ -312,6 +312,113 @@ class TestOpsCryerBridge(unittest.TestCase):
                 finally:
                     server.shutdown()
 
+    def test_unified_backend_alignment_and_concurrent_sse(self):
+        import tempfile
+        from pathlib import Path
+        import opscryer_browser as browser
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            data_dir = root / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            (data_dir / "skills-manifest.json").write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "skills": [
+                            {
+                                "id": "deploy-k8s",
+                                "name": "deploy-k8s",
+                                "description": "Check pod health and Kubernetes rollout status.",
+                                "source": "company",
+                                "category": "platform",
+                                "version": "1.2.0",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (data_dir / "skill_watch_state.json").write_text(
+                json.dumps({"sources": {}}),
+                encoding="utf-8",
+            )
+            (data_dir / "skill_watch_alerts.json").write_text(
+                json.dumps({"alerts": []}),
+                encoding="utf-8",
+            )
+            (data_dir / "knowledge-graph.json").write_text(
+                json.dumps(
+                    {
+                        "graph_revision": "rev-test-001",
+                        "nodes": {
+                            "system:brain": {
+                                "label": "Central Brain Skill Registry",
+                                "kind": "system",
+                                "domain": "company_org",
+                            }
+                        },
+                        "edges": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            handler_cls = browser._build_frontend_handler()
+            with socketserver.TCPServer(("127.0.0.1", 0), handler_cls) as server:
+                port = server.server_address[1]
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                sse_resp = None
+                try:
+                    with mock.patch.dict(
+                        os.environ,
+                        {"OPSCRYER_ECOSYSTEM_OVERLAY": "1", "OPSCRYER_BRAIN_ROOT": str(root)},
+                        clear=False,
+                    ):
+                        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/graph/catalog", timeout=5) as resp:
+                            catalog = json.loads(resp.read().decode("utf-8"))
+                        by_id = {n["id"]: n for n in catalog["nodes"]}
+                        self.assertIs(catalog["ecosystem_overlay_active"], True)
+                        self.assertIn("cluster-home", by_id)
+                        self.assertIn("root-company", by_id)
+                        self.assertIn("brain-skills-hub", by_id)
+                        self.assertIn("skill-deploy-k8s", by_id["brain-skills-hub"]["drilldown_children"])
+
+                        for endpoint in (
+                            "/api/v1/graph/drilldown?node_id=cluster-home",
+                            "/api/v1/graph/drilldown?node_id=root-company",
+                            "/api/v1/graph/drilldown?node_id=brain-skills-hub",
+                        ):
+                            with urllib.request.urlopen(f"http://127.0.0.1:{port}{endpoint}", timeout=5) as resp:
+                                payload = json.loads(resp.read().decode("utf-8"))
+                                self.assertIn("node", payload)
+
+                        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/graph/search?q=ollama", timeout=5) as resp:
+                            search = json.loads(resp.read().decode("utf-8"))
+                            self.assertGreaterEqual(search["result_count"], 1)
+
+                        # Keep an open SSE stream while issuing concurrent requests to prove non-blocking concurrency.
+                        sse_resp = urllib.request.urlopen(
+                            f"http://127.0.0.1:{port}/api/v1/events/stream",
+                            timeout=5,
+                        )
+                        first_line = sse_resp.readline()
+                        self.assertTrue(first_line)
+
+                        with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=3) as resp:
+                            self.assertEqual(resp.status, 200)
+                        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/graph/catalog", timeout=3) as resp:
+                            concurrent_cat = json.loads(resp.read().decode("utf-8"))
+                            self.assertIn("cluster-home", {n["id"] for n in concurrent_cat["nodes"]})
+                finally:
+                    if sse_resp is not None:
+                        try:
+                            sse_resp.close()
+                        except OSError:
+                            pass
+                    server.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

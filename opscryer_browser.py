@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+from copy import deepcopy
 import http.server
 import json
 import math
@@ -3403,18 +3404,31 @@ def _resolve_ecosystem_paths() -> dict[str, Path]:
         os.environ.get("OPSCRYER_BRAIN_ROOT")
         or (Path(__file__).resolve().parent.parent / "brain")
     )
+    manifest_override = os.environ.get("OPSCRYER_BRAIN_MANIFEST")
+    if manifest_override:
+        manifest_path = Path(manifest_override)
+    else:
+        data_manifest = brain_root / "data" / "skills-manifest.json"
+        flat_manifest = brain_root / "skills-manifest.json"
+        # Prefer Brain's canonical data/skills-manifest.json, falling back to flat test fixture layout.
+        if data_manifest.is_file():
+            manifest_path = data_manifest
+        elif flat_manifest.is_file():
+            manifest_path = flat_manifest
+        else:
+            manifest_path = data_manifest
     return {
-        "manifest": Path(os.environ.get("OPSCRYER_BRAIN_MANIFEST") or (brain_root / "skills-manifest.json")),
+        "manifest": manifest_path,
         "state": Path(os.environ.get("OPSCRYER_BRAIN_STATE") or (brain_root / "data" / "skill_watch_state.json")),
         "alerts": Path(os.environ.get("OPSCRYER_BRAIN_ALERTS") or (brain_root / "data" / "skill_watch_alerts.json")),
         "meshworks_graph": Path(os.environ.get("OPSCRYER_MESHWORKS_GRAPH") or (brain_root / "data" / "knowledge-graph.json")),
     }
 
 
-def _ecosystem_mtime_signature() -> tuple[tuple[str, int], ...]:
+def _ecosystem_mtime_signature() -> tuple[tuple[str, str, int], ...]:
     paths = _resolve_ecosystem_paths()
     return tuple(
-        (key, path.stat().st_mtime_ns if path.is_file() else -1)
+        (key, str(path), path.stat().st_mtime_ns if path.is_file() else -1)
         for key, path in sorted(paths.items())
     )
 
@@ -3423,7 +3437,7 @@ def _apply_optional_ecosystem_overlay(catalog: dict[str, Any]) -> dict[str, Any]
     """Overlay Brain/Meshworks live nodes onto catalog only when OPSCRYER_ECOSYSTEM_OVERLAY=1."""
     if os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") != "1":
         return catalog
-    from bridge.opscryer_bridge import overlay_ecosystem_onto_catalog
+    from opscryer.bridge.opscryer_bridge import overlay_ecosystem_onto_catalog
 
     paths = _resolve_ecosystem_paths()
     return overlay_ecosystem_onto_catalog(
@@ -3433,6 +3447,75 @@ def _apply_optional_ecosystem_overlay(catalog: dict[str, Any]) -> dict[str, Any]
         brain_alerts_path=paths["alerts"],
         meshworks_graph_path=paths["meshworks_graph"],
     )
+
+
+def _build_unified_gateway_catalog(*, include_ecosystem: bool) -> dict[str, Any]:
+    """Build unified cluster + demo/Jev spatial catalog, optionally overlaid with Brain/Meshworks."""
+    from cluster_diff_engine import DEFAULT_CATALOG_PATH
+    from cluster_harvester import build_live_cluster_spatial_catalog
+
+    cluster_catalog = (
+        json.loads(DEFAULT_CATALOG_PATH.read_text(encoding="utf-8"))
+        if DEFAULT_CATALOG_PATH.is_file()
+        else build_live_cluster_spatial_catalog()
+    )
+    sample_path = Path(__file__).with_name("sample-graph-data.json")
+    sample_catalog = json.loads(sample_path.read_text(encoding="utf-8")) if sample_path.is_file() else {}
+
+    merged = deepcopy(cluster_catalog)
+    merged_nodes: list[dict[str, Any]] = [
+        deepcopy(n) for n in (merged.get("nodes") or []) if isinstance(n, dict) and n.get("id")
+    ]
+    by_id: dict[str, dict[str, Any]] = {str(n["id"]): n for n in merged_nodes}
+
+    for sample_node in (sample_catalog.get("nodes") or []):
+        if not isinstance(sample_node, dict):
+            continue
+        nid = str(sample_node.get("id") or "")
+        if not nid or nid in by_id:
+            continue
+        cloned = deepcopy(sample_node)
+        merged_nodes.append(cloned)
+        by_id[nid] = cloned
+
+    merged_edges: list[dict[str, str]] = []
+    seen_edges: set[tuple[str, str, str]] = set()
+    for edge in [*(merged.get("edges") or []), *(sample_catalog.get("edges") or [])]:
+        if not isinstance(edge, dict):
+            continue
+        src = str(edge.get("source") or "")
+        dst = str(edge.get("target") or "")
+        rel = str(edge.get("relation") or "related_to")
+        key = (src, dst, rel)
+        # Deduplicate directed labeled edges across cluster and demo catalogs.
+        if src in by_id and dst in by_id and key not in seen_edges:
+            seen_edges.add(key)
+            merged_edges.append({"source": src, "target": dst, "relation": rel})
+
+    if "deploy-demo-k8s" in by_id and "cluster-home" in by_id:
+        demo_k8s = by_id["deploy-demo-k8s"]
+        children = list(demo_k8s.get("drilldown_children") or [])
+        if "cluster-home" not in children:
+            children.append("cluster-home")
+            demo_k8s["drilldown_children"] = children
+        host_key = ("deploy-demo-k8s", "cluster-home", "hosts_cluster")
+        if host_key not in seen_edges:
+            seen_edges.add(host_key)
+            merged_edges.append({"source": "deploy-demo-k8s", "target": "cluster-home", "relation": "hosts_cluster"})
+
+    sample_archetypes = sample_catalog.get("object_archetypes")
+    if isinstance(sample_archetypes, dict):
+        merged["object_archetypes"] = {**deepcopy(sample_archetypes), **(merged.get("object_archetypes") or {})}
+    if not merged.get("jev_decision_tree") and sample_catalog.get("jev_decision_tree"):
+        merged["jev_decision_tree"] = deepcopy(sample_catalog["jev_decision_tree"])
+
+    merged["nodes"] = merged_nodes
+    merged["edges"] = merged_edges
+    merged["node_count"] = len(merged_nodes)
+    merged["edge_count"] = len(merged_edges)
+    if include_ecosystem:
+        return _apply_optional_ecosystem_overlay(merged)
+    return merged
 
 
 def _build_frontend_handler(default_api_base: str = "",
@@ -3456,29 +3539,36 @@ def _build_frontend_handler(default_api_base: str = "",
         _backend_engine: Any = backend_engine
         _explicit_backend_engine: bool = backend_engine is not None
         _ecosystem_mtime_sig: Any = None
+        _unified_catalog_cache: dict[str, Any] | None = None
+        _unified_catalog_sig: Any = None
+        _engine_lock = threading.RLock()
         _server_start_time: float = _gateway_start_time
         _readiness_override: bool | None = None
+
+        @classmethod
+        def _get_unified_catalog(cls, *, include_ecosystem: bool) -> dict[str, Any]:
+            cache_sig = ("_ON_", _ecosystem_mtime_signature()) if include_ecosystem else ("_OFF_", ())
+            with cls._engine_lock:
+                if cls._unified_catalog_cache is None or cls._unified_catalog_sig != cache_sig:
+                    cls._unified_catalog_cache = _build_unified_gateway_catalog(include_ecosystem=include_ecosystem)
+                    cls._unified_catalog_sig = cache_sig
+                return cls._unified_catalog_cache
 
         @classmethod
         def _get_backend_engine(cls) -> Any:
             from opscryer_backend import KnowledgeGraphBackendEngine
 
-            if not cls._explicit_backend_engine and os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1":
-                sig = _ecosystem_mtime_signature()
-                if cls._backend_engine is None or sig != cls._ecosystem_mtime_sig:
-                    sample_path = Path(__file__).with_name("sample-graph-data.json")
-                    base_catalog = json.loads(sample_path.read_text(encoding="utf-8"))
-                    cls._backend_engine = KnowledgeGraphBackendEngine(
-                        _apply_optional_ecosystem_overlay(base_catalog)
-                    )
-                    cls._ecosystem_mtime_sig = sig
-                return cls._backend_engine
+            with cls._engine_lock:
+                if cls._explicit_backend_engine and cls._backend_engine is not None:
+                    return cls._backend_engine
 
-            # Rebuild cleanly if a shared handler transitions from overlaid mode back to default mode.
-            if cls._backend_engine is None or (not cls._explicit_backend_engine and cls._ecosystem_mtime_sig is not None):
-                cls._backend_engine = KnowledgeGraphBackendEngine()
-                cls._ecosystem_mtime_sig = None
-            return cls._backend_engine
+                overlay_active = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
+                cache_sig = ("_ON_", _ecosystem_mtime_signature()) if overlay_active else ("_OFF_", ())
+                if cls._backend_engine is None or cls._ecosystem_mtime_sig != cache_sig:
+                    unified = cls._get_unified_catalog(include_ecosystem=overlay_active)
+                    cls._backend_engine = KnowledgeGraphBackendEngine(deepcopy(unified))
+                    cls._ecosystem_mtime_sig = cache_sig
+                return cls._backend_engine
 
         @classmethod
         def _evaluate_readiness(cls) -> tuple[int, dict[str, Any]]:
@@ -3909,9 +3999,12 @@ def _build_frontend_handler(default_api_base: str = "",
                     from cluster_harvester import build_live_cluster_spatial_catalog
                     from live_currencies import build_enriched_live_currencies
 
-                    payload = (json.loads(DEFAULT_CATALOG_PATH.read_text(encoding="utf-8"))
-                               if DEFAULT_CATALOG_PATH.is_file()
-                               else build_live_cluster_spatial_catalog())
+                    if os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1" and query.get("live", ["0"])[0] != "1":
+                        payload = deepcopy(self._get_unified_catalog(include_ecosystem=True))
+                    else:
+                        payload = (json.loads(DEFAULT_CATALOG_PATH.read_text(encoding="utf-8"))
+                                   if DEFAULT_CATALOG_PATH.is_file()
+                                   else build_live_cluster_spatial_catalog())
                     if query.get("live", ["0"])[0] == "1":
                         from live_metrics_poller import poll_live_cluster_metrics
 
@@ -3927,7 +4020,7 @@ def _build_frontend_handler(default_api_base: str = "",
                                     if key not in {"node_id", "name"}}
                     else:
                         payload["rts_currencies"] = build_enriched_live_currencies()
-                    if os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1":
+                    if os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1" and query.get("live", ["0"])[0] == "1":
                         payload = _apply_optional_ecosystem_overlay(payload)
                 elif url.path == "/api/v1/live-metrics":
                     from live_metrics_poller import poll_live_cluster_metrics
