@@ -2139,7 +2139,7 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
           return;
         }
         try {
-          const res = await fetch((this.apiBase || '') + '/api/v1/graph/catalog');
+          const res = await fetch((this.apiBase || '') + '/api/v1/graph/catalog', {cache: 'no-store'});
           const data = await res.json();
           if (data && Array.isArray(data.nodes)) {
             this.catalog = data;
@@ -2461,6 +2461,9 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
     let liveMetricsPollInterval = null;
     let liveMetricsPollGeneration = 0;
     let liveMetricsRefreshPending = false;
+    let ecosystemOverlayPollTimer = null;
+    let lastSeenEcosystemRevision = null;
+    let ecosystemPollBusy = false;
 
     function applyGameSystemTheme(themeId) {
       SpatialGraphAdapter.gameTheme = String(themeId || 'terran_command');
@@ -2684,7 +2687,29 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       }
     }
 
-    async function loadUnifiedClusterAndSubsystemGraph() {
+    function startEcosystemOverlayPoller() {
+      if (ecosystemOverlayPollTimer || typeof setInterval !== 'function' || typeof fetch !== 'function' || !window.location || !window.location.hostname) return;
+      ecosystemOverlayPollTimer = setInterval(async () => {
+        if (ecosystemPollBusy || SpatialGraphAdapter.mode !== 'REMOTE_BACKEND_API') return;
+        ecosystemPollBusy = true;
+        try {
+          const res = await fetch((SpatialGraphAdapter.apiBase || '') + '/api/v1/graph/catalog', {cache: 'no-store'});
+          const data = await res.json();
+          const nextRev = data && data.ecosystem_revision ? String(data.ecosystem_revision) : '';
+          if (nextRev && nextRev !== lastSeenEcosystemRevision) {
+            lastSeenEcosystemRevision = nextRev;
+            await loadUnifiedClusterAndSubsystemGraph(true);
+          }
+        } catch (_err) {
+        } finally {
+          ecosystemPollBusy = false;
+        }
+      }, 3000);
+    }
+
+    async function loadUnifiedClusterAndSubsystemGraph(preserveFocus) {
+      const prevId = preserveFocus ? SpatialGraphAdapter.currentId : null;
+      const prevStack = preserveFocus ? [...(SpatialGraphAdapter.historyStack || [])] : [];
       SpatialGraphAdapter.mode = 'REMOTE_BACKEND_API';
       if ($('adapter-select')) $('adapter-select').value = 'REMOTE_BACKEND_API';
       await SpatialGraphAdapter.loadCatalog();
@@ -2839,6 +2864,12 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
         if (!rootNode.drilldown_children.includes('hub-opscryer-portals')) {
           rootNode.drilldown_children.unshift('hub-opscryer-portals');
         }
+        if (byId.has('meshworks-coordinator') && !rootNode.drilldown_children.includes('meshworks-coordinator')) {
+          rootNode.drilldown_children.unshift('meshworks-coordinator');
+        }
+        if (byId.has('brain-skills-hub') && !rootNode.drilldown_children.includes('brain-skills-hub')) {
+          rootNode.drilldown_children.unshift('brain-skills-hub');
+        }
       }
       const liveCurrencies = ((SpatialGraphAdapter.catalog && SpatialGraphAdapter.catalog.rts_currencies) || []).map(c => {
         if (c.currency_id === 'renovate_failures' && (c.display_value === 'Unavailable' || !(c.dropdown_items || []).length)) {
@@ -2859,12 +2890,23 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       });
       SpatialGraphAdapter.catalog = {...SpatialGraphAdapter.catalog, nodes: baseNodes, edges: baseEdges, rts_currencies: liveCurrencies};
       SpatialGraphAdapter.rebuildFastIndex();
-      SpatialGraphAdapter.historyStack = [];
-      SpatialGraphAdapter.currentId = null;
-      if ($('adapter-mode-badge')) $('adapter-mode-badge').textContent = 'UNIFIED_CLUSTER_GRAPH (' + baseNodes.length + ' NODES)';
+      const ecoRev = String((SpatialGraphAdapter.catalog && SpatialGraphAdapter.catalog.ecosystem_revision) || '');
+      if (ecoRev) lastSeenEcosystemRevision = ecoRev;
+      if ($('adapter-mode-badge')) {
+        $('adapter-mode-badge').textContent = 'UNIFIED_CLUSTER_GRAPH (' + baseNodes.length + ' NODES)' + (ecoRev ? (' • ECO ' + ecoRev) : '');
+      }
       SpatialGraphAdapter.renderCurrenciesBar();
-      const entryId = byId.has('cluster-home') ? 'cluster-home' : SpatialGraphAdapter.entryNodeId();
-      await SpatialGraphAdapter.selectNode(entryId, true);
+      if (preserveFocus && prevId && byId.has(prevId)) {
+        SpatialGraphAdapter.historyStack = prevStack.filter(id => byId.has(id));
+        SpatialGraphAdapter.currentId = prevId;
+        await SpatialGraphAdapter.selectNode(prevId, true);
+      } else {
+        SpatialGraphAdapter.historyStack = [];
+        SpatialGraphAdapter.currentId = null;
+        const entryId = byId.has('cluster-home') ? 'cluster-home' : SpatialGraphAdapter.entryNodeId();
+        await SpatialGraphAdapter.selectNode(entryId, true);
+      }
+      startEcosystemOverlayPoller();
     }
 
     const NANOMACHINE_ABILITY_STATS = {
@@ -3355,6 +3397,44 @@ def build_two_act_browser_status(act: int = 1) -> dict[str, Any]:
     }
 
 
+def _resolve_ecosystem_paths() -> dict[str, Path]:
+    """Resolve Brain and Meshworks artifact paths for optional live ecosystem graph overlay."""
+    brain_root = Path(
+        os.environ.get("OPSCRYER_BRAIN_ROOT")
+        or (Path(__file__).resolve().parent.parent / "brain")
+    )
+    return {
+        "manifest": Path(os.environ.get("OPSCRYER_BRAIN_MANIFEST") or (brain_root / "skills-manifest.json")),
+        "state": Path(os.environ.get("OPSCRYER_BRAIN_STATE") or (brain_root / "data" / "skill_watch_state.json")),
+        "alerts": Path(os.environ.get("OPSCRYER_BRAIN_ALERTS") or (brain_root / "data" / "skill_watch_alerts.json")),
+        "meshworks_graph": Path(os.environ.get("OPSCRYER_MESHWORKS_GRAPH") or (brain_root / "data" / "knowledge-graph.json")),
+    }
+
+
+def _ecosystem_mtime_signature() -> tuple[tuple[str, int], ...]:
+    paths = _resolve_ecosystem_paths()
+    return tuple(
+        (key, path.stat().st_mtime_ns if path.is_file() else -1)
+        for key, path in sorted(paths.items())
+    )
+
+
+def _apply_optional_ecosystem_overlay(catalog: dict[str, Any]) -> dict[str, Any]:
+    """Overlay Brain/Meshworks live nodes onto catalog only when OPSCRYER_ECOSYSTEM_OVERLAY=1."""
+    if os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") != "1":
+        return catalog
+    from bridge.opscryer_bridge import overlay_ecosystem_onto_catalog
+
+    paths = _resolve_ecosystem_paths()
+    return overlay_ecosystem_onto_catalog(
+        catalog,
+        brain_manifest_path=paths["manifest"],
+        brain_state_path=paths["state"],
+        brain_alerts_path=paths["alerts"],
+        meshworks_graph_path=paths["meshworks_graph"],
+    )
+
+
 def _build_frontend_handler(default_api_base: str = "",
                             backend_engine: Any = None) -> type[http.server.BaseHTTPRequestHandler]:
     """Build the local HTML and read-only JSON handler using stdlib only.
@@ -3374,14 +3454,30 @@ def _build_frontend_handler(default_api_base: str = "",
 
     class _FrontendHandler(http.server.BaseHTTPRequestHandler):
         _backend_engine: Any = backend_engine
+        _explicit_backend_engine: bool = backend_engine is not None
+        _ecosystem_mtime_sig: Any = None
         _server_start_time: float = _gateway_start_time
         _readiness_override: bool | None = None
 
         @classmethod
         def _get_backend_engine(cls) -> Any:
-            if cls._backend_engine is None:
-                from opscryer_backend import KnowledgeGraphBackendEngine
+            from opscryer_backend import KnowledgeGraphBackendEngine
+
+            if not cls._explicit_backend_engine and os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1":
+                sig = _ecosystem_mtime_signature()
+                if cls._backend_engine is None or sig != cls._ecosystem_mtime_sig:
+                    sample_path = Path(__file__).with_name("sample-graph-data.json")
+                    base_catalog = json.loads(sample_path.read_text(encoding="utf-8"))
+                    cls._backend_engine = KnowledgeGraphBackendEngine(
+                        _apply_optional_ecosystem_overlay(base_catalog)
+                    )
+                    cls._ecosystem_mtime_sig = sig
+                return cls._backend_engine
+
+            # Rebuild cleanly if a shared handler transitions from overlaid mode back to default mode.
+            if cls._backend_engine is None or (not cls._explicit_backend_engine and cls._ecosystem_mtime_sig is not None):
                 cls._backend_engine = KnowledgeGraphBackendEngine()
+                cls._ecosystem_mtime_sig = None
             return cls._backend_engine
 
         @classmethod
@@ -3831,6 +3927,8 @@ def _build_frontend_handler(default_api_base: str = "",
                                     if key not in {"node_id", "name"}}
                     else:
                         payload["rts_currencies"] = build_enriched_live_currencies()
+                    if os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1":
+                        payload = _apply_optional_ecosystem_overlay(payload)
                 elif url.path == "/api/v1/live-metrics":
                     from live_metrics_poller import poll_live_cluster_metrics
 
