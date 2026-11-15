@@ -1,21 +1,3 @@
-<<<<<<< HEAD
-# OpsCryer
-
-OpsCryer bridge: translates brain state into spatial graph catalogs and integration links.
-
-## Components
-
-- **Spatial Graph** — Workspace spatial graph catalogs
-- **Bridge** — Integration between brain state and external systems
-- **Telemetry** — Metrics and health monitoring plugins
-
-## Usage
-
-```bash
-# Build spatial graph catalog
-python3 -m bridge.opscryer_bridge --catalog
-```
-=======
 <!-- # SPDX-License-Identifier: Apache-2.0 -->
 # OpsCryer 3-Tool Operations & Knowledge Suite
 
@@ -628,4 +610,16 @@ does not redirect Codex. The browser's `openai_base_url` is left empty.
 Keep prompts synthetic and credentials outside the checkout. Follow `AGENTS.md`
 for telemetry sanitization: scrub public WAN IPv4 addresses to `203.0.113.1` and
 mask MAC addresses as `AA:BB:CC:XX:XX:XX`.
->>>>>>> b29da468975c0a8701f5b169f229de7b23b3bbd5
+
+## Spatial Graph Bridge (`bridge/opscryer_bridge.py`)
+
+Translate external brain manifests, watcher states, and agent graph outputs into OpsCryer spatial catalogs:
+
+```bash
+# Emit minimal bridge catalog JSON
+python -m bridge.opscryer_bridge --catalog
+
+# Emit validated SpatialGraphContract v1 JSON (optionally reading a brain manifest)
+python -m bridge.opscryer_bridge --spatial-contract --brain-manifest ../brain/data/skills-manifest.json
+```
+
