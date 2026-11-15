@@ -1035,9 +1035,9 @@ def evaluate_nanomachine_swarm_cast(body: dict[str, Any]) -> tuple[int, dict[str
     action_name = str(body.get("action") or "").strip()
     if action_name == "live_tools_snapshot":
         return 200, probe_real_connected_tools()
-    # Route predumped standalone listing, predumped mode, or target-only casts with zero Brain checks.
+    # Route predumped standalone listing, model catalog, predumped mode, or target-only casts with zero Brain checks.
     if (
-        action_name == "list_predumped_harnesses"
+        action_name in {"list_predumped_harnesses", "list_cast_models"}
         or str(body.get("skills_mode") or "").strip() in {"predumped", "predumped_standalone"}
         or ("target" in body and "ability_id" not in body)
     ):

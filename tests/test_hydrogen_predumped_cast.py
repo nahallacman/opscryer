@@ -172,6 +172,10 @@ class HydrogenPredumpedCastTests(unittest.TestCase):
             meta = model_tier_copilot.build_predumped_hydrogen_cast_metadata()
             self.assertEqual(meta["runtime_brain_checks_required"], 0)
             self.assertEqual(meta["endpoint"], "/api/v1/cast/hydrogen")
+            self.assertTrue(meta["configurable_model_replacement"])
+            self.assertEqual(meta["cutoff_survival_tier"], "zero_token_cutoff")
+            self.assertIn("openai_compatible", meta["supported_providers"])
+            self.assertIn("zero_token_cutoff", meta["default_fallback_chain"])
 
     def test_loopback_http_routes_handle_target_only_hydrogen_casts(self) -> None:
         with tempfile.TemporaryDirectory(prefix="opscryer-http-cast-") as tmp:
@@ -199,6 +203,79 @@ class HydrogenPredumpedCastTests(unittest.TestCase):
                         self.assertEqual(body["brain_checks_performed"], 0)
                         self.assertEqual(body["model_tier"], "hydrogen")
                         self.assertEqual(body["target"], "deploy/agy-ai-orchestrator")
+
+                    # List configured cast models over HTTP without Brain checks.
+                    list_req = request.Request(
+                        f"http://127.0.0.1:{port}/api/v1/cast/hydrogen",
+                        data=json.dumps({"action": "list_cast_models"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with request.urlopen(list_req, timeout=10) as resp:
+                        self.assertEqual(resp.status, 200)
+                        catalog_body = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(catalog_body["brain_checks_performed"], 0)
+                    self.assertEqual(catalog_body["default_tier"], "hydrogen")
+                    self.assertIn("openai_compatible", catalog_body["supported_providers"])
+
+                    # Swap Hydrogen model + provider purely via env vars without touching predumped skills.
+                    with patch.dict(
+                        os.environ,
+                        {
+                            "MESHWORKS_PREDUMP_DIR": str(bundle_dir),
+                            "MESHWORKS_HYDROGEN_MODEL": "qwen3-coder:2b",
+                            "MESHWORKS_HYDROGEN_PROVIDER": "openai_compatible",
+                        },
+                    ):
+                        swap_req = request.Request(
+                            f"http://127.0.0.1:{port}/api/v1/cast/hydrogen",
+                            data=json.dumps({"target": "deploy/agy-ai-orchestrator"}).encode("utf-8"),
+                            headers={"Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        with request.urlopen(swap_req, timeout=10) as resp:
+                            self.assertEqual(resp.status, 200)
+                            swap_body = json.loads(resp.read().decode("utf-8"))
+                        self.assertEqual(swap_body["brain_checks_performed"], 0)
+                        self.assertEqual(swap_body["model_tier"], "hydrogen")
+                        self.assertEqual(swap_body["provider"], "openai_compatible")
+                        self.assertEqual(swap_body["model_name"], "qwen3-coder:2b")
+
+                    # Simulate service cutoff & offline local backends -> automatic downgrade to zero_token_cutoff.
+                    cutoff_req = request.Request(
+                        f"http://127.0.0.1:{port}/api/v1/cast/hydrogen",
+                        data=json.dumps(
+                            {
+                                "target": "deploy/agy-ai-orchestrator",
+                                "model_tier": "cloud_flash_lite",
+                                "service_cutoff": True,
+                                "unavailable_providers": ["ollama", "openai_compatible"],
+                            }
+                        ).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with request.urlopen(cutoff_req, timeout=10) as resp:
+                        self.assertEqual(resp.status, 200)
+                        cutoff_body = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(cutoff_body["brain_checks_performed"], 0)
+                    self.assertEqual(cutoff_body["model_tier"], "zero_token_cutoff")
+                    self.assertEqual(cutoff_body["provider"], "deterministic_cutoff")
+                    self.assertFalse(cutoff_body["llm_inference_required"])
+                    self.assertEqual(cutoff_body["cost_per_1k_usd"], 0.0)
+                    self.assertTrue(cutoff_body["model_resolution"]["failover_occurred"])
+
+                    # Reject unsupported provider names with HTTP 400.
+                    bad_prov_req = request.Request(
+                        f"http://127.0.0.1:{port}/api/v1/cast/hydrogen",
+                        data=json.dumps({"target": "deploy/app", "provider": "invalid_provider"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with self.assertRaises(error.HTTPError) as prov_ctx:
+                        request.urlopen(bad_prov_req, timeout=10)
+                    self.assertEqual(prov_ctx.exception.code, 400)
+                    prov_ctx.exception.close()
 
                     bad_req = request.Request(
                         f"http://127.0.0.1:{port}/api/v1/cast/hydrogen",

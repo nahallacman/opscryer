@@ -778,6 +778,21 @@ def build_predumped_hydrogen_cast_metadata() -> dict[str, object]:
         "model_tier": "hydrogen",
         "recommended_model": "qwen2.5-coder:1.5b",
         "max_prompt_tokens_budget": 400,
+        "configurable_model_replacement": True,
+        "supported_providers": [
+            "ollama",
+            "openai_compatible",
+            "gemini",
+            "anthropic",
+            "deterministic_cutoff",
+        ],
+        "default_fallback_chain": [
+            "hydrogen",
+            "sub_hydrogen",
+            "pico_local",
+            "zero_token_cutoff",
+        ],
+        "cutoff_survival_tier": "zero_token_cutoff",
         "endpoint": "/api/v1/cast/hydrogen",
         "swarm_cast_alias": "/api/v1/nanomachine-swarm/cast",
     }

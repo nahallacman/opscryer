@@ -128,16 +128,102 @@ def _stdlib_list_predumped_fallback(bundle_dir: Optional[Path] = None) -> Dict[s
     }
 
 
+def _parse_optional_str_list(raw: Any) -> Optional[List[str]]:
+    if raw is None:
+        return None
+    if isinstance(raw, list):
+        return [str(item).strip() for item in raw if str(item).strip()]
+    if isinstance(raw, str):
+        return [item.strip() for item in raw.split(",") if item.strip()]
+    raise ValueError("Expected list or comma-delimited string")
+
+
+def _stdlib_list_cast_models_fallback(bundle_dir: Optional[Path] = None) -> Dict[str, Any]:
+    root = Path(bundle_dir) if bundle_dir is not None else _default_predump_dir()
+    cfg_path = root / "cast-models.json"
+    default_tiers = {
+        "hydrogen": {
+            "rank": 30,
+            "provider": os.environ.get("MESHWORKS_HYDROGEN_PROVIDER") or "ollama",
+            "model_name": os.environ.get("MESHWORKS_HYDROGEN_MODEL") or "qwen2.5-coder:1.5b",
+            "base_url": os.environ.get("MESHWORKS_HYDROGEN_ENDPOINT") or "http://localhost:11434",
+            "cost_per_1k_usd": 0.0,
+            "max_prompt_tokens": 400,
+            "num_predict": 192,
+            "requires_credential": False,
+            "llm_inference_required": True,
+        },
+        "zero_token_cutoff": {
+            "rank": 0,
+            "provider": "deterministic_cutoff",
+            "model_name": "predumped-template-only",
+            "base_url": "local://deterministic-cutoff",
+            "cost_per_1k_usd": 0.0,
+            "max_prompt_tokens": 140,
+            "num_predict": 0,
+            "requires_credential": False,
+            "llm_inference_required": False,
+        },
+    }
+    default_tier = "hydrogen"
+    fallback_chain = ["hydrogen", "zero_token_cutoff"]
+    if cfg_path.is_file():
+        overlay = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if isinstance(overlay, dict) and isinstance(overlay.get("tiers"), dict):
+            for tid, spec in overlay["tiers"].items():
+                if isinstance(spec, dict):
+                    merged = dict(default_tiers.get(tid, {}))
+                    merged.update(spec)
+                    default_tiers[tid] = merged
+        if isinstance(overlay, dict) and overlay.get("default_tier"):
+            default_tier = str(overlay["default_tier"])
+        if isinstance(overlay, dict) and isinstance(overlay.get("fallback_chain"), list):
+            fallback_chain = [str(item) for item in overlay["fallback_chain"]]
+    tiers_out = [
+        {"tier_id": tid, **spec}
+        for tid, spec in sorted(default_tiers.items(), key=lambda item: (-int(item[1].get("rank", 15)), item[0]))
+    ]
+    return {
+        "schema_version": "brain-cast-models/v1",
+        "skills_mode": "predumped_standalone",
+        "brain_checks_performed": 0,
+        "default_tier": default_tier,
+        "supported_providers": ["ollama", "openai_compatible", "gemini", "anthropic", "deterministic_cutoff"],
+        "fallback_chain": fallback_chain,
+        "tiers": tiers_out,
+    }
+
+
 def _stdlib_cast_fallback(
     target: str,
     skill_id: Optional[str] = None,
     query: Optional[str] = None,
     bundle_dir: Optional[Path] = None,
-    model_name: str = "qwen2.5-coder:1.5b",
-    max_prompt_tokens: int = 400,
+    model_name: Optional[str] = None,
+    max_prompt_tokens: Optional[int] = None,
+    model_tier: Optional[str] = None,
+    provider: Optional[str] = None,
+    service_cutoff: bool = False,
+    quota_exhausted: bool = False,
 ) -> Dict[str, Any]:
     """Pure-stdlib fallback cast builder when sibling ``meshworks`` repo is absent."""
     root = Path(bundle_dir) if bundle_dir is not None else _default_predump_dir()
+    effective_tier = "zero_token_cutoff" if (service_cutoff or quota_exhausted) else (model_tier or "hydrogen")
+    effective_prov = (
+        "deterministic_cutoff"
+        if effective_tier == "zero_token_cutoff"
+        else (
+            provider
+            or (os.environ.get("MESHWORKS_HYDROGEN_PROVIDER") if effective_tier == "hydrogen" else None)
+            or "ollama"
+        )
+    )
+    effective_model = (
+        "predumped-template-only"
+        if effective_tier == "zero_token_cutoff"
+        else str(model_name or os.environ.get("MESHWORKS_HYDROGEN_MODEL") or "qwen2.5-coder:1.5b")
+    )
+    effective_budget = max(80, int(max_prompt_tokens if max_prompt_tokens is not None else (140 if effective_tier == "zero_token_cutoff" else 400)))
     manifest_path = root / "bundle-manifest.json"
     anchor: Dict[str, Any] = {
         "skill_id": skill_id or "deploy-k8s",
@@ -175,8 +261,11 @@ def _stdlib_cast_fallback(
         "schema_version": "hydrogen-cast-envelope/v1",
         "skills_mode": "predumped_standalone",
         "brain_checks_performed": 0,
-        "model_tier": "hydrogen",
-        "model_name": model_name,
+        "model_tier": effective_tier,
+        "provider": effective_prov,
+        "model_name": effective_model,
+        "llm_inference_required": effective_prov != "deterministic_cutoff",
+        "cost_per_1k_usd": 0.0,
         "target": target,
         "skill_id": str(anchor.get("skill_id") or "deploy-k8s"),
         "source_tier": str(anchor.get("source_tier") or "builtin"),
@@ -185,8 +274,8 @@ def _stdlib_cast_fallback(
         "system_prompt": sys_prompt,
         "user_prompt": usr_prompt,
         "estimated_prompt_tokens": est_tokens,
-        "token_budget": int(max_prompt_tokens),
-        "within_token_budget": est_tokens <= int(max_prompt_tokens),
+        "token_budget": effective_budget,
+        "within_token_budget": est_tokens <= effective_budget,
         "bound_commands": bound_cmds,
         "verification_checks": list(anchor.get("verification_checks") or []),
         "stop_conditions": list(anchor.get("stop_conditions") or []),
@@ -218,6 +307,14 @@ def handle_hydrogen_cast_request(
 
     payload = body if isinstance(body, dict) else {}
     action = str(payload.get("action") or "").strip()
+    if action == "list_cast_models":
+        if _ensure_sibling_meshworks_on_path():
+            from meshworks.cast_models import list_cast_model_profiles
+
+            listed = list_cast_model_profiles(bundle_dir=predumped_bundle_dir)
+        else:
+            listed = _stdlib_list_cast_models_fallback(bundle_dir=predumped_bundle_dir)
+        return 200, telemetry_sanitizer.sanitize_live_home_telemetry_for_demo(listed)
     if action == "list_predumped_harnesses":
         if _ensure_sibling_meshworks_on_path():
             from meshworks.cast_harness import list_predumped_harnesses
@@ -257,31 +354,64 @@ def handle_hydrogen_cast_request(
     target_ctx = resolve_target_context_from_catalog(target, catalog=catalog)
     skill_id = str(payload.get("skill_id") or payload.get("skill") or "").strip() or None
     query = str(payload.get("query") or "").strip() or None
-    model_name = str(payload.get("model") or payload.get("model_name") or "qwen2.5-coder:1.5b").strip()
-    max_prompt_tokens = int(payload.get("max_prompt_tokens") or 400)
+    model_name = str(payload.get("model") or payload.get("model_name") or "").strip() or None
+    model_tier = str(payload.get("model_tier") or payload.get("tier") or "").strip() or None
+    provider = str(payload.get("provider") or "").strip() or None
+    endpoint_url = str(payload.get("endpoint_url") or payload.get("endpoint") or "").strip() or None
+    service_cutoff = bool(payload.get("service_cutoff", False))
+    quota_exhausted = bool(payload.get("quota_exhausted", False))
 
-    if _ensure_sibling_meshworks_on_path():
-        from meshworks.cast_harness import cast_hydrogen_task
+    try:
+        raw_budget = payload.get("max_prompt_tokens")
+        max_prompt_tokens = int(raw_budget) if raw_budget is not None else None
+        raw_cost = (
+            payload.get("max_cost_per_1k_usd")
+            if "max_cost_per_1k_usd" in payload
+            else payload.get("max_cost_usd")
+        )
+        max_cost_per_1k_usd = float(raw_cost) if raw_cost is not None else None
+        unavailable_providers = _parse_optional_str_list(payload.get("unavailable_providers"))
+        unavailable_tiers = _parse_optional_str_list(payload.get("unavailable_tiers"))
 
-        envelope = cast_hydrogen_task(
-            target=target,
-            skill_id=skill_id,
-            query=query,
-            bundle_dir=predumped_bundle_dir,
-            target_context=target_ctx if target_ctx.get("matched") else None,
-            model_name=model_name,
-            max_prompt_tokens=max_prompt_tokens,
-            allow_builtin_fallback=True,
-        )
-    else:
-        envelope = _stdlib_cast_fallback(
-            target=target,
-            skill_id=skill_id,
-            query=query,
-            bundle_dir=predumped_bundle_dir,
-            model_name=model_name,
-            max_prompt_tokens=max_prompt_tokens,
-        )
+        if _ensure_sibling_meshworks_on_path():
+            from meshworks.cast_harness import cast_hydrogen_task
+
+            envelope = cast_hydrogen_task(
+                target=target,
+                skill_id=skill_id,
+                query=query,
+                bundle_dir=predumped_bundle_dir,
+                target_context=target_ctx if target_ctx.get("matched") else None,
+                model_name=model_name,
+                max_prompt_tokens=max_prompt_tokens,
+                model_tier=model_tier,
+                provider=provider,
+                endpoint_url=endpoint_url,
+                service_cutoff=service_cutoff,
+                quota_exhausted=quota_exhausted,
+                unavailable_providers=unavailable_providers,
+                unavailable_tiers=unavailable_tiers,
+                max_cost_per_1k_usd=max_cost_per_1k_usd,
+                allow_builtin_fallback=True,
+            )
+        else:
+            envelope = _stdlib_cast_fallback(
+                target=target,
+                skill_id=skill_id,
+                query=query,
+                bundle_dir=predumped_bundle_dir,
+                model_name=model_name,
+                max_prompt_tokens=max_prompt_tokens,
+                model_tier=model_tier,
+                provider=provider,
+                service_cutoff=service_cutoff,
+                quota_exhausted=quota_exhausted,
+            )
+    except (ValueError, TypeError) as exc:
+        return 400, {
+            "error": "invalid_cast_model_config",
+            "detail": str(exc),
+        }
 
     dispatch_mode = str(payload.get("dispatch_mode") or "preview").strip()
     envelope["dispatch_mode"] = dispatch_mode
@@ -303,6 +433,11 @@ def handle_hydrogen_cast_request(
                     "skills_mode": "predumped_standalone",
                     "skill_id": envelope["skill_id"],
                     "cast_sha256": envelope["cast_sha256"],
+                    "model_tier": envelope.get("model_tier", "hydrogen"),
+                    "provider": envelope.get("provider", "ollama"),
+                    "failover_occurred": bool(
+                        (envelope.get("model_resolution") or {}).get("failover_occurred", False)
+                    ),
                 },
                 catalog=contract_catalog,
             )
