@@ -52,6 +52,164 @@ def _safe_id(prefix: str, raw: str) -> str:
     return f"{prefix}-{cleaned or 'item'}"
 
 
+def _extract_node_mls(source: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Extract normalized MLS metadata from an entry or return None if unclassified."""
+    if not isinstance(source, dict):
+        return None
+    raw_mls = source.get("mls") if isinstance(source.get("mls"), dict) else None
+    has_top_level = any(
+        k in source for k in ("classification_rank", "compartments", "visibility", "scope")
+    )
+    if raw_mls is None and not has_top_level:
+        return None
+    holder = raw_mls if raw_mls is not None else source
+    rank = int(holder.get("classification_rank", source.get("classification_rank", 0)) or 0)
+    raw_comps = holder.get("compartments", source.get("compartments")) or []
+    comps = sorted({str(c).strip() for c in raw_comps if str(c).strip()})
+    scope = str(holder.get("scope", source.get("scope", "")) or "").strip().lower()
+    raw_vis = str(holder.get("visibility", source.get("visibility", "")) or "").strip().upper()
+    if raw_vis in ("OPAQUE", "STUB", "FULL"):
+        vis = raw_vis
+    elif scope == "project" and rank > 0:
+        vis = "OPAQUE"
+    else:
+        vis = "STUB"
+    result: Dict[str, Any] = {
+        "classification_rank": rank,
+        "compartments": comps,
+        "visibility": vis,
+    }
+    if scope:
+        result["scope"] = scope
+    return result
+
+
+def filter_spatial_catalog_by_clearance(
+    catalog: Dict[str, Any],
+    viewer_rank: int = 0,
+    viewer_compartments: Optional[List[str]] = None,
+    system_high: bool = False,
+) -> Dict[str, Any]:
+    """Filter or scrub SpatialGraphContract nodes according to viewer `(rank, compartments)` dominance."""
+    filtered = deepcopy(catalog) if isinstance(catalog, dict) else {}
+    comp_set = frozenset(str(c).strip() for c in (viewer_compartments or []) if str(c).strip())
+    v_rank = int(viewer_rank)
+
+    raw_nodes = filtered.get("nodes") if isinstance(filtered.get("nodes"), list) else []
+    raw_edges = filtered.get("edges") if isinstance(filtered.get("edges"), list) else []
+
+    if system_high:
+        # System-High host mode renders the full catalog while stamping output with MLS posture.
+        kept_nodes = [deepcopy(n) for n in raw_nodes if isinstance(n, dict) and n.get("id")]
+        valid_ids = {str(n["id"]) for n in kept_nodes}
+        for node in kept_nodes:
+            nid = str(node["id"])
+            children = [
+                str(cid) for cid in (node.get("drilldown_children") or [])
+                if isinstance(cid, str) and cid and cid != nid and cid in valid_ids
+            ]
+            node["drilldown_children"] = list(dict.fromkeys(children))
+        kept_edges = [
+            deepcopy(e) for e in raw_edges
+            if isinstance(e, dict) and str(e.get("source")) in valid_ids and str(e.get("target")) in valid_ids
+        ]
+        filtered["nodes"] = kept_nodes
+        filtered["edges"] = kept_edges
+        filtered["node_count"] = len(kept_nodes)
+        filtered["edge_count"] = len(kept_edges)
+        filtered["security_posture"] = {
+            "system_high": True,
+            "viewer_rank": v_rank,
+            "viewer_compartments": sorted(comp_set),
+            "stripped_opaque_count": 0,
+            "redacted_stub_count": 0,
+        }
+        return filtered
+
+    kept_nodes = []
+    stripped_opaque_count = 0
+    redacted_stub_count = 0
+
+    for node in raw_nodes:
+        if not isinstance(node, dict) or not node.get("id"):
+            continue
+        nid = str(node["id"])
+        is_root = nid in ("root-company", "cluster-home") or int(node.get("level_index", 1) or 0) == 0
+        mls = _extract_node_mls(node)
+        if is_root or mls is None:
+            kept_nodes.append(deepcopy(node))
+            continue
+
+        node_rank = int(mls.get("classification_rank", 0))
+        node_comps = frozenset(str(c).strip() for c in (mls.get("compartments") or []) if str(c).strip())
+        dominated = v_rank >= node_rank and node_comps.issubset(comp_set)
+        if dominated:
+            kept_nodes.append(deepcopy(node))
+            continue
+
+        vis = str(mls.get("visibility") or "STUB").upper()
+        scope = str(mls.get("scope") or "").lower()
+        # Non-dominated project slots default to OPAQUE unless explicitly marked STUB.
+        if scope == "project" and node_rank > 0 and vis != "STUB":
+            vis = "OPAQUE"
+
+        if vis == "OPAQUE":
+            stripped_opaque_count += 1
+            continue
+
+        redacted_msg = f"[REDACTED Rank {node_rank} - Request Lease]"
+        # Build a clean structural stub excluding searchable steps/workloads/specs fields.
+        stub_node: Dict[str, Any] = {
+            "id": nid,
+            "label": redacted_msg,
+            "kind": str(node.get("kind") or "operational_process"),
+            "domain": str(node.get("domain") or "processes_workflows"),
+            "section": str(node.get("section") or "section_2_processes"),
+            "level_index": int(node.get("level_index", 2) or 2),
+            "summary": redacted_msg,
+            "primary_url": "http://127.0.0.1:8089/request-lease",
+            "drilldown_children": [],
+            "redacted": True,
+            "mls": {
+                "classification_rank": node_rank,
+                "visibility": "STUB",
+                "redacted": True,
+            },
+        }
+        kept_nodes.append(stub_node)
+        redacted_stub_count += 1
+
+    surviving_ids = {str(n["id"]) for n in kept_nodes}
+    for node in kept_nodes:
+        nid = str(node["id"])
+        # Filter children against surviving node IDs so OPAQUE removals leave zero dangling refs.
+        children = [
+            str(cid) for cid in (node.get("drilldown_children") or [])
+            if isinstance(cid, str) and cid and cid != nid and cid in surviving_ids
+        ]
+        node["drilldown_children"] = list(dict.fromkeys(children))
+
+    surviving_edges = [
+        deepcopy(e) for e in raw_edges
+        if isinstance(e, dict)
+        and str(e.get("source")) in surviving_ids
+        and str(e.get("target")) in surviving_ids
+        and str(e.get("relation") or "").strip()
+    ]
+    filtered["nodes"] = kept_nodes
+    filtered["edges"] = surviving_edges
+    filtered["node_count"] = len(kept_nodes)
+    filtered["edge_count"] = len(surviving_edges)
+    filtered["security_posture"] = {
+        "system_high": False,
+        "viewer_rank": v_rank,
+        "viewer_compartments": sorted(comp_set),
+        "stripped_opaque_count": stripped_opaque_count,
+        "redacted_stub_count": redacted_stub_count,
+    }
+    return filtered
+
+
 def _map_meshworks_kind(raw_kind: str) -> str:
     kind_map = {
         "system": "company_team",
@@ -82,6 +240,10 @@ def build_spatial_contract_from_ecosystem(
     triage_records: Optional[List[Dict[str, Any]]] = None,
     brain_alerts_path: Optional[Path] = None,
     meshworks_graph_path: Optional[Path] = None,
+    project_overlays: Optional[List[Dict[str, Any]]] = None,
+    viewer_rank: Optional[int] = None,
+    viewer_compartments: Optional[List[str]] = None,
+    system_high: bool = False,
 ) -> Dict[str, Any]:
     """Translate brain manifests/watcher state/alerts and meshworks graphs into ``SpatialGraphContract v1``."""
     manifest = _load_json_safe(brain_manifest_path) or {}
@@ -176,6 +338,12 @@ def build_spatial_contract_from_ecosystem(
             "primary_url": f"http://127.0.0.1:8089/?skill={skill_id}",
             "drilldown_children": [],
         }
+        entry_mls = _extract_node_mls(entry)
+        if entry_mls is not None:
+            node["mls"] = entry_mls
+        for extra_field in ("steps", "workloads", "specs"):
+            if extra_field in entry and entry[extra_field] is not None:
+                node[extra_field] = deepcopy(entry[extra_field])
         nodes.append(node)
         by_id[node_id] = node
         brain_children.append(node_id)
@@ -282,6 +450,12 @@ def build_spatial_contract_from_ecosystem(
                     "primary_url": str(attrs.get("primary_url") or "http://127.0.0.1:8089"),
                     "drilldown_children": [],
                 }
+                attrs_mls = _extract_node_mls(attrs)
+                if attrs_mls is not None:
+                    node["mls"] = attrs_mls
+                for extra_field in ("steps", "workloads", "specs"):
+                    if extra_field in attrs and attrs[extra_field] is not None:
+                        node[extra_field] = deepcopy(attrs[extra_field])
                 nodes.append(node)
                 by_id[node_id] = node
                 mesh_children.append(node_id)
@@ -324,6 +498,85 @@ def build_spatial_contract_from_ecosystem(
     for mc in dict.fromkeys(mesh_children):
         add_child("meshworks-coordinator", mc)
 
+    if project_overlays:
+        for proj in project_overlays:
+            if not isinstance(proj, dict):
+                continue
+            pid = str(proj.get("project_id") or proj.get("id") or "project")
+            pnode_id = _safe_id("project", pid)
+            if pnode_id not in seen_ids:
+                seen_ids.add(pnode_id)
+                proj_rank = int(proj.get("classification_rank", 30) if proj.get("classification_rank") is not None else 30)
+                proj_comps = sorted({
+                    str(c).strip()
+                    for c in (proj.get("compartments") or [f"project:{pid}"])
+                    if str(c).strip()
+                })
+                proj_vis = str(proj.get("visibility") or "OPAQUE").strip().upper()
+                if proj_vis not in ("OPAQUE", "STUB", "FULL"):
+                    proj_vis = "OPAQUE"
+                pnode: Dict[str, Any] = {
+                    "id": pnode_id,
+                    "label": str(proj.get("label") or f"Project Slot: {pid}"),
+                    "kind": "engineering_project",
+                    "domain": "processes_workflows",
+                    "section": "section_2_processes",
+                    "level_index": 2,
+                    "summary": str(proj.get("summary") or f"Isolated .ai project slot {pid}"),
+                    "primary_url": str(proj.get("primary_url") or "http://127.0.0.1:8089/api/project-slots"),
+                    "drilldown_children": [],
+                    "mls": {
+                        "classification_rank": proj_rank,
+                        "compartments": proj_comps,
+                        "visibility": proj_vis,
+                        "scope": "project",
+                    },
+                }
+                for extra_field in ("steps", "workloads", "specs"):
+                    if extra_field in proj and proj[extra_field] is not None:
+                        pnode[extra_field] = deepcopy(proj[extra_field])
+                nodes.append(pnode)
+                by_id[pnode_id] = pnode
+                add_child("brain-skills-hub", pnode_id)
+                add_edge("brain-skills-hub", pnode_id, "contains_project")
+
+                for pskill in proj.get("skills") or []:
+                    if not isinstance(pskill, dict):
+                        continue
+                    sid = str(pskill.get("id") or pskill.get("name") or "skill")
+                    ps_node_id = _safe_id("pskill", f"{pid}-{sid}")
+                    if ps_node_id in seen_ids:
+                        continue
+                    seen_ids.add(ps_node_id)
+                    sk_mls = _extract_node_mls(pskill) or {}
+                    sk_rank = max(proj_rank, int(sk_mls.get("classification_rank", proj_rank)))
+                    sk_comps = sorted(set(proj_comps) | set(sk_mls.get("compartments") or []))
+                    sk_vis = str(sk_mls.get("visibility") or proj_vis).upper()
+                    ps_node: Dict[str, Any] = {
+                        "id": ps_node_id,
+                        "label": str(pskill.get("label") or pskill.get("name") or sid),
+                        "kind": "operational_process",
+                        "domain": "processes_workflows",
+                        "section": "section_2_processes",
+                        "level_index": 3,
+                        "summary": str(pskill.get("description") or f"Project skill {sid} in {pid}"),
+                        "primary_url": str(pskill.get("primary_url") or f"http://127.0.0.1:8089/?project={pid}&skill={sid}"),
+                        "drilldown_children": [],
+                        "mls": {
+                            "classification_rank": sk_rank,
+                            "compartments": sk_comps,
+                            "visibility": sk_vis,
+                            "scope": "project",
+                        },
+                    }
+                    for extra_field in ("steps", "workloads", "specs"):
+                        if extra_field in pskill and pskill[extra_field] is not None:
+                            ps_node[extra_field] = deepcopy(pskill[extra_field])
+                    nodes.append(ps_node)
+                    by_id[ps_node_id] = ps_node
+                    add_child(pnode_id, ps_node_id)
+                    add_edge(pnode_id, ps_node_id, "contains_project_skill")
+
     mesh_rev = meshworks_graph.get("graph_revision") if isinstance(meshworks_graph, dict) else None
     if mesh_rev:
         by_id["meshworks-coordinator"]["summary"] = (
@@ -340,7 +593,7 @@ def build_spatial_contract_from_ecosystem(
         json.dumps(fingerprint_material, sort_keys=True).encode("utf-8")
     ).hexdigest()[:12]
 
-    return {
+    contract = {
         "schema_version": CONTRACT_VERSION,
         "piece_role": "ECOSYSTEM_BRIDGE_SPATIAL_CATALOG",
         "backend_coupled": False,
@@ -351,6 +604,20 @@ def build_spatial_contract_from_ecosystem(
         "nodes": nodes,
         "edges": edges,
     }
+    # Apply MLS clearance filtering only when project overlays or explicit viewer credentials are requested.
+    if (
+        project_overlays is not None
+        or viewer_rank is not None
+        or viewer_compartments is not None
+        or system_high
+    ):
+        return filter_spatial_catalog_by_clearance(
+            contract,
+            viewer_rank=0 if viewer_rank is None else int(viewer_rank),
+            viewer_compartments=viewer_compartments,
+            system_high=bool(system_high),
+        )
+    return contract
 
 
 def overlay_ecosystem_onto_catalog(
@@ -359,6 +626,10 @@ def overlay_ecosystem_onto_catalog(
     brain_state_path: Optional[Path] = None,
     brain_alerts_path: Optional[Path] = None,
     meshworks_graph_path: Optional[Path] = None,
+    project_overlays: Optional[List[Dict[str, Any]]] = None,
+    viewer_rank: Optional[int] = None,
+    viewer_compartments: Optional[List[str]] = None,
+    system_high: bool = False,
 ) -> Dict[str, Any]:
     """Overlay live Brain/Meshworks ecosystem nodes & edges onto an OpsCryer SpatialGraphContract v1 catalog."""
     merged = deepcopy(base_catalog) if isinstance(base_catalog, dict) else {}
@@ -388,6 +659,10 @@ def overlay_ecosystem_onto_catalog(
         brain_state_path=brain_state_path,
         brain_alerts_path=brain_alerts_path,
         meshworks_graph_path=meshworks_graph_path,
+        project_overlays=project_overlays,
+        viewer_rank=viewer_rank,
+        viewer_compartments=viewer_compartments,
+        system_high=system_high,
     )
 
     for eco_node in eco.get("nodes", []):
@@ -443,6 +718,19 @@ def overlay_ecosystem_onto_catalog(
     merged["edge_count"] = len(merged_edges)
     merged["ecosystem_revision"] = eco["ecosystem_revision"]
     merged["ecosystem_overlay_active"] = True
+    # Apply MLS filtering to the combined catalog (including base nodes) when requested.
+    if (
+        project_overlays is not None
+        or viewer_rank is not None
+        or viewer_compartments is not None
+        or system_high
+    ):
+        return filter_spatial_catalog_by_clearance(
+            merged,
+            viewer_rank=0 if viewer_rank is None else int(viewer_rank),
+            viewer_compartments=viewer_compartments,
+            system_high=bool(system_high),
+        )
     return merged
 
 
