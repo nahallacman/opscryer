@@ -1032,8 +1032,18 @@ def build_nanomachine_swarm_status(timeout_multiplier: float = 3.0) -> dict[str,
 
 def evaluate_nanomachine_swarm_cast(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """Evaluate a non-blocking Nanomachine Swarm ability cast with rolling mu/sigma timeout and sigma-sized backoff."""
-    if str(body.get("action") or "").strip() == "live_tools_snapshot":
+    action_name = str(body.get("action") or "").strip()
+    if action_name == "live_tools_snapshot":
         return 200, probe_real_connected_tools()
+    # Route predumped standalone listing, predumped mode, or target-only casts with zero Brain checks.
+    if (
+        action_name == "list_predumped_harnesses"
+        or str(body.get("skills_mode") or "").strip() in {"predumped", "predumped_standalone"}
+        or ("target" in body and "ability_id" not in body)
+    ):
+        from opscryer.bridge.hydrogen_cast import handle_hydrogen_cast_request
+
+        return handle_hydrogen_cast_request(body)
 
     ability_id = str(body.get("ability_id") or "reground_ram_rag").strip()
     if ability_id not in _NANOMACHINE_ABILITIES_STATE:
@@ -4441,6 +4451,7 @@ def _build_frontend_handler(default_api_base: str = "",
                     "/api/v1/flight-recorder/export",
                     "/api/v1/flight-recorder/replay",
                     "/api/v1/nanomachine-swarm/cast",
+                    "/api/v1/cast/hydrogen",
                 }
                 if url.path not in supported_post_routes:
                     if url.path.startswith("/api/v1/"):
@@ -4548,6 +4559,13 @@ def _build_frontend_handler(default_api_base: str = "",
                     status, payload = flight_recorder.handle_flight_recorder_api(
                         url.path, method="POST", query={}, body=body
                     )
+                    self._send_json(status, payload)
+                    return
+
+                if url.path == "/api/v1/cast/hydrogen":
+                    from opscryer.bridge.hydrogen_cast import handle_hydrogen_cast_request
+
+                    status, payload = handle_hydrogen_cast_request(body)
                     self._send_json(status, payload)
                     return
 
