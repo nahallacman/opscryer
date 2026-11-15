@@ -27,6 +27,7 @@ import argparse
 from collections import deque
 from copy import deepcopy
 import http.server
+import ipaddress
 import json
 import math
 import re
@@ -122,6 +123,67 @@ if not issubclass(socketserver.TCPServer, socketserver.ThreadingMixIn):
 else:
     # CLI verification can load this module repeatedly through runpy.
     _ReusableTCPServer = socketserver.TCPServer
+
+MAX_CONCURRENT_SSE_STREAMS = 16
+_SSE_STREAM_LOCK = threading.Lock()
+_SSE_ACTIVE_STREAMS = 0
+
+
+def _is_permitted_gateway_host(raw_host: str) -> bool:
+    """Allow loopback, cluster/homelab DNS suffixes, or configured hosts to prevent DNS rebinding."""
+    text = str(raw_host or "").strip()
+    if not text:
+        return True
+    if "@" in text or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        return False
+    parsed = urlsplit(f"http://{text}")
+    host_only = (parsed.hostname or "").strip().lower().strip("[]")
+    if not host_only:
+        return False
+    # Permit localhost, cluster internal DNS suffixes, and explicit allowlisted gateway hosts.
+    if (
+        host_only == "localhost"
+        or host_only.endswith(".home.arpa")
+        or host_only.endswith(".cluster.local")
+    ):
+        return True
+    extra_raw = os.environ.get("OPSCRYER_ALLOWED_HOSTS", "").strip()
+    if extra_raw:
+        extra_hosts = {item.strip().lower() for item in extra_raw.split(",") if item.strip()}
+        if host_only in extra_hosts:
+            return True
+    try:
+        addr = ipaddress.ip_address(host_only)
+    except ValueError:
+        return False
+    # Reject unspecified, link-local IMDS (169.254/16, fe80::/10), and multicast IP literals.
+    return not addr.is_unspecified and not addr.is_link_local and not addr.is_multicast
+
+
+def _validate_post_request_security(headers: Any) -> tuple[bool, int, str]:
+    """Enforce cross-site POST protections and Content-Type validation when supplied."""
+    fetch_site = str(headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if fetch_site == "cross-site":
+        return False, 403, "Cross-site POST request blocked"
+    origin = str(headers.get("Origin") or "").strip()
+    referer = str(headers.get("Referer") or "").strip()
+    source_url = origin or referer
+    if source_url:
+        parsed = urlsplit(source_url)
+        # Reject non-HTTP schemes, embedded credentials, or external origins/referers.
+        if (
+            parsed.scheme.lower() not in {"http", "https"}
+            or parsed.username
+            or parsed.password
+            or not _is_permitted_gateway_host(parsed.netloc)
+        ):
+            return False, 403, "Cross-origin POST request blocked"
+    raw_ct = headers.get("Content-Type")
+    if raw_ct is not None and str(raw_ct).strip():
+        mime = str(raw_ct).split(";")[0].strip().lower()
+        if mime != "application/json":
+            return False, 415, "Unsupported Media Type: application/json required"
+    return True, 200, ""
 
 CONTRACT_VERSION = "1.0-separable-spatial-graph-contract"
 
@@ -3667,6 +3729,9 @@ def _build_frontend_handler(default_api_base: str = "",
                 pass
             self.send_response(status)
             self.send_header("Content-Type", content_type)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -3690,6 +3755,15 @@ def _build_frontend_handler(default_api_base: str = "",
             )
 
         def do_HEAD(self) -> None:
+            if not _is_permitted_gateway_host(self.headers.get("Host", "")):
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             url = urlsplit(self.path)
             if url.path in ("/healthz", "/readyz", "/metrics"):
                 if url.path == "/healthz":
@@ -3710,16 +3784,25 @@ def _build_frontend_handler(default_api_base: str = "",
                     status = 200
                 self.send_response(status)
                 self.send_header("Content-Type", ct)
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Referrer-Policy", "no-referrer")
                 self.send_header("Content-Length", str(body_len))
                 self.end_headers()
                 return
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Length", "0")
             self.end_headers()
 
         def do_GET(self) -> None:
             try:
+                if not _is_permitted_gateway_host(self.headers.get("Host", "")):
+                    self._send_json(403, {"error": "Forbidden Host header"})
+                    return
                 url = urlsplit(self.path)
 
                 # Container Lifecycle Probes (Kubernetes Liveness / Readiness) & Prometheus Scrape
@@ -4352,27 +4435,41 @@ def _build_frontend_handler(default_api_base: str = "",
                             self._send_json(400, {"error": "Invalid Last-Event-ID header"})
                             return
 
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                    self.send_header("Cache-Control", "no-cache")
-                    if parsed_max_events is not None:
-                        self.send_header("Connection", "close")
-                        self.close_connection = True
-                    else:
-                        self.send_header("Connection", "keep-alive")
-                    self.send_header("X-Accel-Buffering", "no")
-                    self.end_headers()
+                    global _SSE_ACTIVE_STREAMS
+                    with _SSE_STREAM_LOCK:
+                        if _SSE_ACTIVE_STREAMS >= MAX_CONCURRENT_SSE_STREAMS:
+                            self._send_json(503, {"error": "Too many concurrent event streams"})
+                            return
+                        _SSE_ACTIVE_STREAMS += 1
 
                     try:
-                        for chunk in stream_events_generator(
-                            since_seq=since_seq,
-                            topics=parsed_topics,
-                            max_events=parsed_max_events,
-                        ):
-                            self.wfile.write(chunk.encode("utf-8"))
-                            self.wfile.flush()
-                    except (BrokenPipeError, ConnectionResetError):
-                        pass
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                        self.send_header("X-Content-Type-Options", "nosniff")
+                        self.send_header("X-Frame-Options", "DENY")
+                        self.send_header("Referrer-Policy", "no-referrer")
+                        self.send_header("Cache-Control", "no-cache")
+                        if parsed_max_events is not None:
+                            self.send_header("Connection", "close")
+                            self.close_connection = True
+                        else:
+                            self.send_header("Connection", "keep-alive")
+                        self.send_header("X-Accel-Buffering", "no")
+                        self.end_headers()
+
+                        try:
+                            for chunk in stream_events_generator(
+                                since_seq=since_seq,
+                                topics=parsed_topics,
+                                max_events=parsed_max_events,
+                            ):
+                                self.wfile.write(chunk.encode("utf-8"))
+                                self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError):
+                            pass
+                    finally:
+                        with _SSE_STREAM_LOCK:
+                            _SSE_ACTIVE_STREAMS = max(0, _SSE_ACTIVE_STREAMS - 1)
                     return
                 elif url.path == "/api/v1/system-context":
                     from system_context import build_system_context
@@ -4429,6 +4526,9 @@ def _build_frontend_handler(default_api_base: str = "",
 
         def do_POST(self) -> None:
             try:
+                if not _is_permitted_gateway_host(self.headers.get("Host", "")):
+                    self._send_json(403, {"error": "Forbidden Host header"})
+                    return
                 url = urlsplit(self.path)
                 if url.path in ("/healthz", "/readyz", "/metrics"):
                     self._send_json(405, {"error": "method not allowed", "allowed_method": "GET"})
@@ -4462,6 +4562,11 @@ def _build_frontend_handler(default_api_base: str = "",
 
                 if url.query:
                     self._send_json(400, {"error": "Invalid query parameters"})
+                    return
+
+                post_ok, post_err_code, post_err_msg = _validate_post_request_security(self.headers)
+                if not post_ok:
+                    self._send_json(post_err_code, {"error": post_err_msg})
                     return
 
                 content_length_header = self.headers.get("Content-Length")
@@ -4588,7 +4693,7 @@ def _build_frontend_handler(default_api_base: str = "",
                     exc_info=True,
                     extra={"path": self.path, "status_code": 500, "error": str(exc), "subsystem": "gateway"}
                 )
-                self._send_json(500, {"error": f"Internal server error: {exc}"})
+                self._send_json(500, {"error": "Internal server error"})
 
     return _FrontendHandler
 
