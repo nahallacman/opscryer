@@ -10,15 +10,100 @@ telemetry sanitizer with zero import-time side effects and zero Brain runtime ca
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import sys
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 
 _SAFE_TARGET_RE = re.compile(r"^[A-Za-z0-9._:/@-]{1,128}$")
+_PUBLIC_ALLOWED_CAST_PROVIDERS: Tuple[str, ...] = (
+    "ollama",
+    "openai_compatible",
+    "gemini",
+    "deterministic_cutoff",
+)
+_PUBLIC_ALLOWED_PROVIDER_SET = frozenset(_PUBLIC_ALLOWED_CAST_PROVIDERS)
+_BLOCKED_METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata", "instance-data"})
+
+
+def _resolve_within_bundle(root: Path, candidate: Path, *, allow_root: bool = False) -> Path:
+    """Resolve candidate strictly within root, rejecting symlinks or traversal escapes."""
+    root_resolved = root.resolve()
+    cur = candidate
+    while cur != root and cur != root_resolved and cur.parent != cur:
+        if cur.is_symlink():
+            raise ValueError(f"Unsafe symlink component in bundle path: '{cur}'")
+        cur = cur.parent
+    cand_resolved = candidate.resolve()
+    if cand_resolved != root_resolved and not cand_resolved.is_relative_to(root_resolved):
+        raise ValueError(f"Unsafe path escape outside bundle root: '{candidate}'")
+    if not allow_root and cand_resolved == root_resolved:
+        raise ValueError(f"Bundle artifact path cannot point to root directory: '{candidate}'")
+    return cand_resolved
+
+
+def _validate_public_cast_endpoint_url(url: str) -> str:
+    """Restrict public cast provider endpoint overrides to safe local/private enclave URLs."""
+    cleaned = str(url or "").strip()
+    if (
+        not cleaned
+        or not cleaned.startswith(("http://", "https://", "local://"))
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned)
+    ):
+        raise ValueError("Invalid cast provider endpoint URL")
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() == "local":
+        return cleaned
+    if parsed.username or parsed.password:
+        raise ValueError("Embedded credentials are forbidden in cast endpoint URL")
+    host = (parsed.hostname or "").strip().lower().strip("[]")
+    if not host or host in _BLOCKED_METADATA_HOSTS or host in {"0.0.0.0", "::"}:
+        raise ValueError("Blocked or missing cast endpoint hostname")
+    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".home.arpa") or host.endswith(".cluster.local"):
+        return cleaned
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError as exc:
+        raise ValueError("Public cast endpoint_url must target loopback, RFC1918 private, local://, .home.arpa, or .cluster.local") from exc
+    # Allow only loopback or RFC1918 private IPs; explicitly reject link-local IMDS (169.254/16, fe80::/10), multicast, and unspecified.
+    if (
+        not (addr.is_loopback or addr.is_private)
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_unspecified
+    ):
+        raise ValueError("Cast endpoint IP is outside permitted local/private enclave ranges")
+    return cleaned
+
+
+def _scrub_public_cast_models_listing(listing: Dict[str, Any]) -> Dict[str, Any]:
+    """Filter cast model profiles to public-release-safe providers only."""
+    cleaned = dict(listing) if isinstance(listing, dict) else {}
+    raw_providers = cleaned.get("supported_providers") or list(_PUBLIC_ALLOWED_CAST_PROVIDERS)
+    filtered_providers = [str(p) for p in raw_providers if str(p) in _PUBLIC_ALLOWED_PROVIDER_SET]
+    if not filtered_providers:
+        filtered_providers = list(_PUBLIC_ALLOWED_CAST_PROVIDERS)
+    cleaned["supported_providers"] = filtered_providers
+
+    raw_tiers = cleaned.get("tiers") or []
+    filtered_tiers = [
+        tier
+        for tier in raw_tiers
+        if isinstance(tier, dict) and str(tier.get("provider") or "") in _PUBLIC_ALLOWED_PROVIDER_SET
+    ]
+    surviving_ids = {str(tier.get("tier_id") or "") for tier in filtered_tiers if tier.get("tier_id")}
+    cleaned["tiers"] = filtered_tiers
+    cleaned["fallback_chain"] = [
+        str(tid) for tid in (cleaned.get("fallback_chain") or []) if str(tid) in surviving_ids
+    ]
+    if str(cleaned.get("default_tier") or "") not in surviving_ids:
+        cleaned["default_tier"] = "hydrogen" if "hydrogen" in surviving_ids else (next(iter(surviving_ids), "hydrogen"))
+    return cleaned
 _SECRET_QUERY_RE = re.compile(
     r"\b(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|client[_-]?secret)\b"
     r"|(?:gl" + r"pat-|gh" + r"p_|gh" + r"o_|s" + r"k-)",
@@ -183,15 +268,15 @@ def _stdlib_list_cast_models_fallback(bundle_dir: Optional[Path] = None) -> Dict
         {"tier_id": tid, **spec}
         for tid, spec in sorted(default_tiers.items(), key=lambda item: (-int(item[1].get("rank", 15)), item[0]))
     ]
-    return {
+    return _scrub_public_cast_models_listing({
         "schema_version": "brain-cast-models/v1",
         "skills_mode": "predumped_standalone",
         "brain_checks_performed": 0,
         "default_tier": default_tier,
-        "supported_providers": ["ollama", "openai_compatible", "gemini", "anthropic", "deterministic_cutoff"],
+        "supported_providers": list(_PUBLIC_ALLOWED_CAST_PROVIDERS),
         "fallback_chain": fallback_chain,
         "tiers": tiers_out,
-    }
+    })
 
 
 def _stdlib_cast_fallback(
@@ -218,6 +303,8 @@ def _stdlib_cast_fallback(
             or "ollama"
         )
     )
+    if effective_prov not in _PUBLIC_ALLOWED_PROVIDER_SET:
+        raise ValueError(f"Unsupported public cast provider: '{effective_prov}'")
     effective_model = (
         "predumped-template-only"
         if effective_tier == "zero_token_cutoff"
@@ -225,6 +312,8 @@ def _stdlib_cast_fallback(
     )
     effective_budget = max(80, int(max_prompt_tokens if max_prompt_tokens is not None else (140 if effective_tier == "zero_token_cutoff" else 400)))
     manifest_path = root / "bundle-manifest.json"
+    if manifest_path.is_symlink() or manifest_path.exists():
+        manifest_path = _resolve_within_bundle(root, manifest_path)
     anchor: Dict[str, Any] = {
         "skill_id": skill_id or "deploy-k8s",
         "source_tier": "builtin",
@@ -243,7 +332,15 @@ def _stdlib_cast_fallback(
         if chosen is None and skills:
             chosen = next((s for s in skills if s.get("id") == "deploy-k8s"), skills[0])
         if chosen is not None:
-            anchor_file = root / str(chosen.get("context_anchor_path") or "")
+            rel_anchor = str(chosen.get("context_anchor_path") or "").strip()
+            if (
+                not rel_anchor
+                or rel_anchor.startswith(("/", "\\"))
+                or "\\" in rel_anchor
+                or ".." in Path(rel_anchor).parts
+            ):
+                raise ValueError(f"Unsafe context_anchor_path '{rel_anchor}' in bundle manifest")
+            anchor_file = _resolve_within_bundle(root, root / rel_anchor)
             if anchor_file.is_file():
                 anchor = json.loads(anchor_file.read_text(encoding="utf-8"))
 
@@ -314,7 +411,8 @@ def handle_hydrogen_cast_request(
             listed = list_cast_model_profiles(bundle_dir=predumped_bundle_dir)
         else:
             listed = _stdlib_list_cast_models_fallback(bundle_dir=predumped_bundle_dir)
-        return 200, telemetry_sanitizer.sanitize_live_home_telemetry_for_demo(listed)
+        scrubbed = _scrub_public_cast_models_listing(listed)
+        return 200, telemetry_sanitizer.sanitize_live_home_telemetry_for_demo(scrubbed)
     if action == "list_predumped_harnesses":
         if _ensure_sibling_meshworks_on_path():
             from meshworks.cast_harness import list_predumped_harnesses
@@ -373,6 +471,11 @@ def handle_hydrogen_cast_request(
         unavailable_providers = _parse_optional_str_list(payload.get("unavailable_providers"))
         unavailable_tiers = _parse_optional_str_list(payload.get("unavailable_tiers"))
 
+        if provider is not None and provider not in _PUBLIC_ALLOWED_PROVIDER_SET:
+            raise ValueError(f"Unsupported public cast provider: {provider}")
+        if endpoint_url is not None:
+            endpoint_url = _validate_public_cast_endpoint_url(endpoint_url)
+
         if _ensure_sibling_meshworks_on_path():
             from meshworks.cast_harness import cast_hydrogen_task
 
@@ -392,6 +495,7 @@ def handle_hydrogen_cast_request(
                 unavailable_providers=unavailable_providers,
                 unavailable_tiers=unavailable_tiers,
                 max_cost_per_1k_usd=max_cost_per_1k_usd,
+                allowed_providers=list(_PUBLIC_ALLOWED_CAST_PROVIDERS),
                 allow_builtin_fallback=True,
             )
         else:
@@ -407,10 +511,10 @@ def handle_hydrogen_cast_request(
                 service_cutoff=service_cutoff,
                 quota_exhausted=quota_exhausted,
             )
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, PermissionError) as exc:
         return 400, {
             "error": "invalid_cast_model_config",
-            "detail": str(exc),
+            "detail": str(exc) if isinstance(exc, ValueError) else "Disallowed or invalid cast model configuration",
         }
 
     dispatch_mode = str(payload.get("dispatch_mode") or "preview").strip()

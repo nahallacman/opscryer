@@ -783,7 +783,6 @@ def build_predumped_hydrogen_cast_metadata() -> dict[str, object]:
             "ollama",
             "openai_compatible",
             "gemini",
-            "anthropic",
             "deterministic_cutoff",
         ],
         "default_fallback_chain": [
