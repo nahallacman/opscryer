@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -231,6 +232,20 @@ class OpsCryerHydrogenCastSecurityTests(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 hydrogen_cast._stdlib_cast_fallback(target="deploy/app", bundle_dir=root)
+
+    def test_allowed_host_suffixes_env_extends_gateway_and_cast_hosts(self) -> None:
+        self.assertFalse(browser._is_permitted_gateway_host("ops.corp.example:8088"))
+        with self.assertRaises(ValueError):
+            hydrogen_cast._validate_public_cast_endpoint_url("http://ollama.corp.example:11434/api/generate")
+
+        with patch.dict(os.environ, {"OPSCRYER_ALLOWED_HOST_SUFFIXES": ".corp.example, internal.mesh"}, clear=False):
+            self.assertTrue(browser._is_permitted_gateway_host("ops.corp.example:8088"))
+            self.assertTrue(browser._is_permitted_gateway_host("internal.mesh:8088"))
+            self.assertFalse(browser._is_permitted_gateway_host("rebind.attacker.example:8088"))
+            self.assertEqual(
+                hydrogen_cast._validate_public_cast_endpoint_url("http://ollama.corp.example:11434/api/generate"),
+                "http://ollama.corp.example:11434/api/generate",
+            )
 
 
 if __name__ == "__main__":

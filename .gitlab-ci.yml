@@ -1,0 +1,17 @@
+workflow:
+  rules:
+    # Run branch pipelines on feature pushes and main; GitLab binds branch status directly to MRs
+    - if: $CI_COMMIT_BRANCH
+
+stages:
+  - test
+
+include:
+  - component: gitlab.home.arpa/devops/components/gitlab-ci-components/utility-run@main
+    inputs:
+      stage: test
+      image: "harbor.home.arpa/dockerhub-proxy/python:3.11"
+      script_path: "scripts/ci_verify.py"
+  - component: gitlab.home.arpa/devops/components/gitlab-ci-components/scan-secrets-trufflehog@main
+    inputs:
+      stage: test

@@ -287,6 +287,22 @@ class HydrogenPredumpedCastTests(unittest.TestCase):
                         request.urlopen(bad_req, timeout=10)
                     self.assertEqual(ctx.exception.code, 400)
                     ctx.exception.close()
+
+                    # Verify standalone stdlib fallback also supplies model_resolution when sibling meshworks is absent.
+                    with patch("opscryer.bridge.hydrogen_cast._ensure_sibling_meshworks_on_path", return_value=False):
+                        sa_status, sa_body = handle_hydrogen_cast_request(
+                            {
+                                "target": "deploy/agy-ai-orchestrator",
+                                "model_tier": "cloud_flash_lite",
+                                "service_cutoff": True,
+                                "unavailable_providers": ["ollama", "openai_compatible"],
+                            },
+                            predumped_bundle_dir=bundle_dir,
+                        )
+                    self.assertEqual(sa_status, 200)
+                    self.assertEqual(sa_body["model_tier"], "zero_token_cutoff")
+                    self.assertEqual(sa_body["provider"], "deterministic_cutoff")
+                    self.assertTrue(sa_body["model_resolution"]["failover_occurred"])
             finally:
                 server.shutdown()
                 server.server_close()
