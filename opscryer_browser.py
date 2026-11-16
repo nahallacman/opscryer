@@ -129,8 +129,20 @@ _SSE_STREAM_LOCK = threading.Lock()
 _SSE_ACTIVE_STREAMS = 0
 
 
+def _permitted_host_suffixes_from_env() -> tuple[str, ...]:
+    """Return default local/cluster suffixes plus any configured OPSCRYER_ALLOWED_HOST_SUFFIXES."""
+    defaults = [".cluster.local", ".internal", ".local"]
+    raw_extra = os.environ.get("OPSCRYER_ALLOWED_HOST_SUFFIXES", "").strip()
+    if raw_extra:
+        for item in raw_extra.split(","):
+            cleaned = item.strip().lower()
+            if cleaned:
+                defaults.append(cleaned if cleaned.startswith(".") else f".{cleaned}")
+    return tuple(dict.fromkeys(defaults))
+
+
 def _is_permitted_gateway_host(raw_host: str) -> bool:
-    """Allow loopback, cluster/homelab DNS suffixes, or configured hosts to prevent DNS rebinding."""
+    """Allow loopback, cluster/local DNS suffixes, or configured hosts to prevent DNS rebinding."""
     text = str(raw_host or "").strip()
     if not text:
         return True
@@ -140,11 +152,10 @@ def _is_permitted_gateway_host(raw_host: str) -> bool:
     host_only = (parsed.hostname or "").strip().lower().strip("[]")
     if not host_only:
         return False
-    # Permit localhost, cluster internal DNS suffixes, and explicit allowlisted gateway hosts.
-    if (
-        host_only == "localhost"
-        or host_only.endswith(".home.arpa")
-        or host_only.endswith(".cluster.local")
+    # Permit localhost plus default cluster/local suffixes or OPSCRYER_ALLOWED_HOST_SUFFIXES overrides.
+    if host_only == "localhost" or any(
+        host_only == suffix.lstrip(".") or host_only.endswith(suffix)
+        for suffix in _permitted_host_suffixes_from_env()
     ):
         return True
     extra_raw = os.environ.get("OPSCRYER_ALLOWED_HOSTS", "").strip()
@@ -1576,7 +1587,7 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       align-items: stretch;
       gap: 0.75rem;
       padding: 0.55rem 1rem;
-      height: 188px;
+      height: 164px;
       background: linear-gradient(180deg, #0D1527 0%, #060A14 100%);
       border-top: 2px solid #334155;
       box-shadow: 0 -6px 22px rgba(0, 0, 0, 0.75);
@@ -1611,7 +1622,7 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       border-radius: 8px;
       padding: 0.45rem;
       text-align: center;
-      min-height: 112px;
+      min-height: 96px;
     }
     .slot-grid-6 {
       display: grid;
@@ -1842,7 +1853,8 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
         <div id="browser-ancestor-list"></div>
       </div>
       <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
-        <span style="font-size:0.71rem;color:var(--muted);">🖱️ Click = Dive / Inspect • Wheel In/Out = 60 FPS Layer Zoom • Sub-Chips = 2-Layer Jump</span>
+        <span style="font-size:0.71rem;color:var(--muted);">🖱️ Click = Select/Inspect • Double-Click / [Q] = Dive • Ctrl/Alt+Wheel = Layer Zoom • [W]/Esc = Ascend</span>
+        <button type="button" onclick="enterSelectedBoxLayer()">↘ Dive Selected [Q]</button>
         <button type="button" onclick="ascendBoxLayer()">⬆ Ascend Layer [W]</button>
         <button type="button" onclick="resetToRootLayer()">🏠 Root [L0]</button>
       </div>
@@ -2068,6 +2080,18 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       zoomDensity: 'multi_depth',
       gameTheme: 'terran_command',
       lastRenderMs: 0.3,
+      lastWheelZoomMs: -1000,
+
+      syncSelectedBoxVisual(targetId) {
+        const list = $('browser-children-list');
+        if (!list || !Array.isArray(list.children) && !(list.children && list.children.length)) return;
+        const tid = String(targetId || '');
+        Array.from(list.children).forEach(card => {
+          const isSel = Boolean(tid && card && card.dataset && card.dataset.nodeId === tid);
+          card.isSelectedBox = isSel;
+          if (card.classList && card.classList.toggle) card.classList.toggle('selected-box', isSel);
+        });
+      },
 
       rebuildFastIndex() {
         this.nodeMap = new Map();
@@ -2354,10 +2378,38 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
         const box = mk('button');
         box.type = 'button';
         box.className = 'rts-layer-box';
+        box.dataset = box.dataset || {};
+        box.dataset.nodeId = String(node.id);
+        if (box.setAttribute) box.setAttribute('data-node-id', String(node.id));
         box.style.borderColor = String(arch.border_color || '#38BDF8');
         const titleRow = mk('div'), strong = mk('strong');
+        titleRow.style.display = 'flex';
+        titleRow.style.justifyContent = 'space-between';
+        titleRow.style.alignItems = 'center';
+        titleRow.style.gap = '0.35rem';
         strong.textContent = String(node.label || node.id);
         titleRow.appendChild(strong);
+        if (childCount > 0) {
+          const diveChip = mk('span');
+          diveChip.className = 'subbox-chip';
+          diveChip.style.cursor = 'pointer';
+          diveChip.textContent = '↘ Dive (' + childCount + ')';
+          diveChip.addEventListener('click', ev => {
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            this.selectNode(node.id, false);
+          });
+          titleRow.appendChild(diveChip);
+        } else if (this.historyStack.length > 0 && String(node.id) === String(this.currentId)) {
+          const ascChip = mk('span');
+          ascChip.className = 'subbox-chip';
+          ascChip.style.cursor = 'pointer';
+          ascChip.textContent = '⬅ Ascend [W]';
+          ascChip.addEventListener('click', ev => {
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            ascendBoxLayer();
+          });
+          titleRow.appendChild(ascChip);
+        }
         box.appendChild(titleRow);
         const sub = mk('div');
         sub.style.fontSize = '0.73rem';
@@ -2402,10 +2454,25 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
           }
           box.appendChild(preview);
         }
-        box.addEventListener('click', () => this.selectNode(node.id, false));
+        box.addEventListener('click', () => {
+          this.inspectObjectInOuterFrame(node.id);
+          this.syncSelectedBoxVisual(node.id);
+        });
+        box.addEventListener('dblclick', () => {
+          if (childCount > 0 || String(node.id) !== String(this.currentId)) this.selectNode(node.id, false);
+        });
         box.addEventListener('wheel', ev => {
-          if (ev.deltaY > 15 && childCount > 0) this.selectNode(node.id, false);
-          else if (ev.deltaY < -15 && this.historyStack.length > 0) ascendBoxLayer();
+          if (!ev || !(ev.ctrlKey || ev.altKey)) return;
+          if (ev.preventDefault) ev.preventDefault();
+          const t = nowMs();
+          if (t - this.lastWheelZoomMs < 250) return;
+          if (ev.deltaY > 15 && (childCount > 0 || String(node.id) !== String(this.currentId))) {
+            this.lastWheelZoomMs = t;
+            this.selectNode(node.id, false);
+          } else if (ev.deltaY < -15 && this.historyStack.length > 0) {
+            this.lastWheelZoomMs = t;
+            ascendBoxLayer();
+          }
         });
         return box;
       },
@@ -2464,10 +2531,10 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
           }
           if (node.kind === 'ai_agent_unit' || String(node.id || '').startsWith('swarm-')) {
             linksEl.appendChild(this.makeNodeButton('⚡ Cast Swarm Ability (μ/σ)', 'Non-Blocking HUD', () => toggleNanomachineSwarmHud(true)));
-            toggleNanomachineSwarmHud(true);
           }
         }
         this.renderConnectionRibbon(targetId);
+        this.syncSelectedBoxVisual(targetId);
         syncUnifiedToolDockContext(targetId);
       },
 
@@ -2494,18 +2561,20 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
         if (childEl && childEl.setAttribute) childEl.setAttribute('data-zoom-density', this.zoomDensity);
         childEl.replaceChildren();
         minimapEl.replaceChildren();
-        if (this.zoomDensity === 'overview_all' && targetId !== '__never__') {
+          if (this.zoomDensity === 'overview_all' && targetId !== '__never__') {
           const allNodes = (this.catalog && this.catalog.nodes) || [];
           const vis = allNodes.slice(0, this.maxBoxesPerPage);
           vis.forEach(cn => {
             childEl.appendChild(this.makeEncapsulatedLayerBox(cn));
             minimapEl.appendChild(this.makeNodeButton(String(cn.id), '', () => this.inspectObjectInOuterFrame(cn.id)));
           });
+          this.syncSelectedBoxVisual(this.selectedBoxId);
           this.updateFpsBadge(nowMs() - t0, vis.length);
           return;
         }
         if (!childIds.length) {
           childEl.appendChild(this.makeEncapsulatedLayerBox(node));
+          this.syncSelectedBoxVisual(this.selectedBoxId);
           this.updateFpsBadge(nowMs() - t0, 1);
         } else {
           const limitChildren = childIds.length > this.maxBoxesPerPage && !this.showAllChildren;
@@ -2526,6 +2595,7 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
             });
             childEl.appendChild(showAllButton);
           }
+          this.syncSelectedBoxVisual(this.selectedBoxId);
           this.updateFpsBadge(nowMs() - t0, visibleChildIds.length);
         }
       }
@@ -3272,8 +3342,9 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       if (k === 'qa') askPluggableBackend();
     }
     function enterSelectedBoxLayer() {
-      const t = SpatialGraphAdapter.selectedBoxId || SpatialGraphAdapter.currentId;
-      if (t) SpatialGraphAdapter.selectNode(t, false);
+      const t = SpatialGraphAdapter.selectedBoxId;
+      if (!t || t === SpatialGraphAdapter.currentId) return;
+      SpatialGraphAdapter.selectNode(t, false);
     }
     function ascendBoxLayer() {
       if (SpatialGraphAdapter.historyStack.length > 0) travelToAncestor(SpatialGraphAdapter.historyStack.length - 1);
@@ -3350,6 +3421,18 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       if (focusId && SpatialGraphAdapter.getNode(focusId)) await SpatialGraphAdapter.selectNode(focusId, false);
       $('browser-qa-output').textContent = JSON.stringify({adapter_mode: SpatialGraphAdapter.mode, query: q, matched_node_id: focusId, jev_policy_id: sim.policy_id, required_it_tickets: sim.required_it_tickets});
     }
+    function handleSpatialKeydown(ev) {
+      if (!ev || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      const tgt = ev.target;
+      const tag = tgt && tgt.tagName ? String(tgt.tagName).toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (tgt && tgt.isContentEditable)) return;
+      const k = String(ev.key || '');
+      if (k === 'q' || k === 'Q') enterSelectedBoxLayer();
+      else if (k === 'w' || k === 'W' || k === 'Escape' || k === 'Backspace') ascendBoxLayer();
+    }
+    if (typeof document !== 'undefined' && document.addEventListener) {
+      document.addEventListener('keydown', handleSpatialKeydown);
+    }
     SpatialGraphAdapter.init();
     window.SpatialGraphAdapter = SpatialGraphAdapter;
   </script>
@@ -3387,7 +3470,7 @@ def export_standalone_browser_bundle(output_dir: Path, default_api_base: str = "
             "# Spatial Graph Browser (Piece A — Standalone Frontend Bundle)\n\n"
             "This bundle contains **only** the Frontend Spatial Information Tree & RTS/TBS Browser.\n"
             "- **Zero Backend Code Included:** Runs out-of-the-box in `STANDALONE_MOCK` mode using `sample-graph-data.json`.\n"
-            "- **RTS/TBS Top-Level Simplicity:** 7 Click-Dropdown Currencies & Food/Supply in the Top Bar, Big Main Pane of Encapsulated Boxes (Click to inspect, Scroll In to dive deeper), and Classic RTS/TBS Bottom Perimeter Console.\n"
+            "- **RTS/TBS Top-Level Simplicity:** 7 Click-Dropdown Currencies & Food/Supply in the Top Bar, Big Main Pane of Encapsulated Boxes (Click to inspect, Double-Click / [Q] / Ctrl+Scroll to dive deeper), and Classic RTS/TBS Bottom Perimeter Console.\n"
             "- **Optional Remote Backend Connection:** Switch the top-bar adapter to `REMOTE_BACKEND_API` and point to any `SpatialGraphContract v1` server.\n"
         )
 
@@ -3727,16 +3810,7 @@ def _build_frontend_handler(default_api_base: str = "",
                 record_http_request(method=getattr(self, "command", "GET"), endpoint=endpoint, status=status)
             except Exception:
                 pass
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-            # Structured request logging
+            # Log completion record before writing response bytes so clients reading immediately never race the logger.
             cmd = getattr(self, "command", "GET")
             path = getattr(self, "path", "/")
             log_level = logging.WARNING if status >= 400 else logging.INFO
@@ -3753,6 +3827,14 @@ def _build_frontend_handler(default_api_base: str = "",
                     "subsystem": "gateway",
                 }
             )
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
         def do_HEAD(self) -> None:
             if not _is_permitted_gateway_host(self.headers.get("Host", "")):
@@ -4465,8 +4547,8 @@ def _build_frontend_handler(default_api_base: str = "",
                             ):
                                 self.wfile.write(chunk.encode("utf-8"))
                                 self.wfile.flush()
-                        except (BrokenPipeError, ConnectionResetError):
-                            pass
+                        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                            self.close_connection = True
                     finally:
                         with _SSE_STREAM_LOCK:
                             _SSE_ACTIVE_STREAMS = max(0, _SSE_ACTIVE_STREAMS - 1)

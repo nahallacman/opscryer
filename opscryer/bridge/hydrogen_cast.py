@@ -47,6 +47,18 @@ def _resolve_within_bundle(root: Path, candidate: Path, *, allow_root: bool = Fa
     return cand_resolved
 
 
+def _permitted_cast_host_suffixes() -> tuple[str, ...]:
+    """Return local/cluster suffixes plus any configured OPSCRYER_ALLOWED_HOST_SUFFIXES."""
+    suffixes = [".cluster.local", ".internal", ".local"]
+    raw_extra = os.environ.get("OPSCRYER_ALLOWED_HOST_SUFFIXES", "").strip()
+    if raw_extra:
+        for item in raw_extra.split(","):
+            cleaned = item.strip().lower()
+            if cleaned:
+                suffixes.append(cleaned if cleaned.startswith(".") else f".{cleaned}")
+    return tuple(dict.fromkeys(suffixes))
+
+
 def _validate_public_cast_endpoint_url(url: str) -> str:
     """Restrict public cast provider endpoint overrides to safe local/private enclave URLs."""
     cleaned = str(url or "").strip()
@@ -64,12 +76,18 @@ def _validate_public_cast_endpoint_url(url: str) -> str:
     host = (parsed.hostname or "").strip().lower().strip("[]")
     if not host or host in _BLOCKED_METADATA_HOSTS or host in {"0.0.0.0", "::"}:
         raise ValueError("Blocked or missing cast endpoint hostname")
-    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".home.arpa") or host.endswith(".cluster.local"):
+    # Permit loopback hosts, private cluster/local suffixes, or OPSCRYER_ALLOWED_HOST_SUFFIXES overrides.
+    if host in {"localhost", "127.0.0.1", "::1"} or any(
+        host == suffix.lstrip(".") or host.endswith(suffix)
+        for suffix in _permitted_cast_host_suffixes()
+    ):
         return cleaned
     try:
         addr = ipaddress.ip_address(host)
     except ValueError as exc:
-        raise ValueError("Public cast endpoint_url must target loopback, RFC1918 private, local://, .home.arpa, or .cluster.local") from exc
+        raise ValueError(
+            "Public cast endpoint_url must target loopback, RFC1918 private, local://, .cluster.local, .internal, or .local"
+        ) from exc
     # Allow only loopback or RFC1918 private IPs; explicitly reject link-local IMDS (169.254/16, fe80::/10), multicast, and unspecified.
     if (
         not (addr.is_loopback or addr.is_private)
@@ -290,26 +308,34 @@ def _stdlib_cast_fallback(
     provider: Optional[str] = None,
     service_cutoff: bool = False,
     quota_exhausted: bool = False,
+    unavailable_providers: Optional[List[str]] = None,
+    unavailable_tiers: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Pure-stdlib fallback cast builder when sibling ``meshworks`` repo is absent."""
     root = Path(bundle_dir) if bundle_dir is not None else _default_predump_dir()
-    effective_tier = "zero_token_cutoff" if (service_cutoff or quota_exhausted) else (model_tier or "hydrogen")
-    effective_prov = (
-        "deterministic_cutoff"
-        if effective_tier == "zero_token_cutoff"
-        else (
-            provider
-            or (os.environ.get("MESHWORKS_HYDROGEN_PROVIDER") if effective_tier == "hydrogen" else None)
-            or "ollama"
-        )
+    requested_tier = model_tier or "hydrogen"
+    candidate_prov = (
+        provider
+        or (os.environ.get("MESHWORKS_HYDROGEN_PROVIDER") if requested_tier == "hydrogen" else None)
+        or "ollama"
     )
-    if effective_prov not in _PUBLIC_ALLOWED_PROVIDER_SET:
-        raise ValueError(f"Unsupported public cast provider: '{effective_prov}'")
+    if candidate_prov not in _PUBLIC_ALLOWED_PROVIDER_SET:
+        raise ValueError(f"Unsupported public cast provider: '{candidate_prov}'")
+    # Downgrade standalone casts to zero_token_cutoff on service cutoff, quota exhaustion, or blocked tier/provider.
+    force_cutoff = bool(
+        service_cutoff
+        or quota_exhausted
+        or (unavailable_tiers and requested_tier in unavailable_tiers)
+        or (unavailable_providers and candidate_prov in unavailable_providers)
+    )
+    effective_tier = "zero_token_cutoff" if force_cutoff else requested_tier
+    effective_prov = "deterministic_cutoff" if effective_tier == "zero_token_cutoff" else candidate_prov
     effective_model = (
         "predumped-template-only"
         if effective_tier == "zero_token_cutoff"
         else str(model_name or os.environ.get("MESHWORKS_HYDROGEN_MODEL") or "qwen2.5-coder:1.5b")
     )
+    failover_occurred = bool(force_cutoff or effective_tier != requested_tier)
     effective_budget = max(80, int(max_prompt_tokens if max_prompt_tokens is not None else (140 if effective_tier == "zero_token_cutoff" else 400)))
     manifest_path = root / "bundle-manifest.json"
     if manifest_path.is_symlink() or manifest_path.exists():
@@ -363,6 +389,15 @@ def _stdlib_cast_fallback(
         "model_name": effective_model,
         "llm_inference_required": effective_prov != "deterministic_cutoff",
         "cost_per_1k_usd": 0.0,
+        "model_resolution": {
+            "requested_tier": requested_tier,
+            "resolved_tier": effective_tier,
+            "provider": effective_prov,
+            "model_name": effective_model,
+            "failover_occurred": failover_occurred,
+            "service_cutoff": bool(service_cutoff),
+            "quota_exhausted": bool(quota_exhausted),
+        },
         "target": target,
         "skill_id": str(anchor.get("skill_id") or "deploy-k8s"),
         "source_tier": str(anchor.get("source_tier") or "builtin"),
@@ -510,6 +545,8 @@ def handle_hydrogen_cast_request(
                 provider=provider,
                 service_cutoff=service_cutoff,
                 quota_exhausted=quota_exhausted,
+                unavailable_providers=unavailable_providers,
+                unavailable_tiers=unavailable_tiers,
             )
     except (ValueError, TypeError, PermissionError) as exc:
         return 400, {

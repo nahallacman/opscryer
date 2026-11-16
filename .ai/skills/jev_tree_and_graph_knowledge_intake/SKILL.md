@@ -112,9 +112,9 @@ assert receipt["approved_for_tree"] is True
 
 ---
 
-## 4. Pluggable Knowledge Graph + `Jev` Model Abstraction & Swappable Database-Interface Multi-Agent RAMCache (`opscryer_jev_ramcache_abstraction.py`)
+## 4. Pluggable Knowledge Graph + `Jev` Model Abstraction & Swappable Database-Interface Multi-Agent RAMCache (`opscryer_abstraction.py`)
 
-When consuming OpsCryer from a **lower-powered AI on a work machine** or plugging new external systems into the Knowledge Graph + `Jev` + Multi-Agent RAMCache without reading 20+ large modules, use [`opscryer_abstraction.py`](file:///<workspace>/opscryer_abstraction.py):
+When consuming OpsCryer from a **lower-powered AI on a work machine** or plugging new external systems into the Knowledge Graph + `Jev` + Multi-Agent RAMCache without reading 20+ large modules, use [`opscryer_abstraction.py`](opscryer_abstraction.py):
 
 ### A. `<350`-Token Quick-Context Digest for Low-Powered AI Models
 ```powershell
@@ -143,7 +143,7 @@ Every system registered into `OpsCryerSystemPluginHub` (and all 8 settled produc
 
 ### C. Plugging Any System into the Knowledge Graph + `Jev` Abstraction (`OpsCryerSystemPluginHub`)
 ```python
-from scripts.devops.opscryer_jev_ramcache_abstraction import OpsCryerSystemPluginHub
+from opscryer_abstraction import OpsCryerSystemPluginHub
 
 hub = OpsCryerSystemPluginHub(
     organization_name="Enterprise Platform",
