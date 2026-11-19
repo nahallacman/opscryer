@@ -6,7 +6,7 @@ description: Operating playbook and conversational local-agent trigger skill for
 # Local Agent & Nanobot Swarm C2 Master Operator Skill (`0` Cloud Tokens)
 
 Use this skill whenever the user or a local AI agent wants to:
-1. **Talk to local GPU agents** (`qwen2.5-coder:7b`, `deepseek-r1:8b`, `qwen2.5-coder:3b`, `llama3.1:8b` on `ollama-service.ai-infra:11434`) to trigger, subdivide, or inspect Nanobot Swarm operations without spending Argon or Antigravity cloud tokens.
+1. **Talk to local GPU agents** (`nemotron-mini:4b`, `deepseek-r1:8b`, `nemotron-mini:4b`, `llama3.1:8b` on `ollama-service.ai-infra:11434`) to trigger, subdivide, or inspect Nanobot Swarm operations without spending Argon or Antigravity cloud tokens.
 2. **Operate the Permanent In-Cluster C2 Master** (`Deployment/agy-ai-orchestrator` on `:8094` exposed at `https://opscryer.cluster.example.org/nanobots` and `https://opscryer.cluster.example.org/c2`).
 3. **Subdivide high-level missions** into 4 specialized child sub-tasks (`SUBTASK-W0..W3`) with disjoint Molecular Fencing Locks across `StatefulSet/nanobot-swarm` (`nanobot-swarm-0..3:8096`).
 4. **Enforce Cryptographic Key-Based Commander Authority (`MasterKeyAuthority`)** so the human operator (`opscryer-maintainers`) remains strictly in charge of all privileged or mutating C2 overrides.
@@ -19,8 +19,8 @@ Use this skill whenever the user or a local AI agent wants to:
 - **Kubernetes Deployment:** `Deployment/agy-ai-orchestrator` (`Service/agy-ai-orchestrator:8094` in `namespace: dev-envs` on `nodegamma03`).
 - **Live Browser Control Deck:** `https://opscryer.cluster.example.org/nanobots` (and `https://opscryer.cluster.example.org/c2`).
 - **4-Pod In-Cluster Worker Squad (`StatefulSet/nanobot-swarm` on `:8096`):**
-  - `nanobot-swarm-0` (`forge-replicator`): `qwen2.5-coder:7b` @ `gpu-worker-rtx3080` (`10 GB VRAM`) — Core code & feature synthesis (`SUBTASK-W0`).
-  - `nanobot-swarm-1` (`repair-mite`): `qwen2.5-coder:3b` @ `gpu-worker-rtx3070ti` (`8 GB VRAM`) — Fast LF line-ending, Helm `Chart.lock`, & K8s manifest splicing (`SUBTASK-W1`).
+  - `nanobot-swarm-0` (`forge-replicator`): `nemotron-mini:4b` @ `gpu-worker-rtx3080` (`10 GB VRAM`) — Core code & feature synthesis (`SUBTASK-W0`).
+  - `nanobot-swarm-1` (`repair-mite`): `nemotron-mini:4b` @ `gpu-worker-rtx3070ti` (`8 GB VRAM`) — Fast LF line-ending, Helm `Chart.lock`, & K8s manifest splicing (`SUBTASK-W1`).
   - `nanobot-swarm-2` (`scout-probe`): `llama3.1:8b` + `nomic-embed-text` @ `gpu-worker-gtx1080ti-01` (`11 GB VRAM`) — Knowledge Graph / DDR4 RAMCache grounding & live endpoint recon (`SUBTASK-W2`).
   - `nanobot-swarm-3` (`sentinel-phage`): `deepseek-r1:8b` @ `gpu-worker-gtx1080ti-02` (`11 GB VRAM`) — Blue Team VLAN/NetPol security audit & 6-Gate Pre-Push Verifier (`SUBTASK-W3`).
 
@@ -69,6 +69,6 @@ Use this skill whenever the user or a local AI agent wants to:
 | `/nanobots` (or `/c2`) | `GET` | Live interactive C2 Master Control Deck (rendered dynamically from live cluster + 4-GPU state). |
 | `/api/v1/c2/gui-action` | `POST` | Executes any 1-click GUI button (`preset`, `subdivide`, `talk`, `overnight-iterate`, `work-parallel`, `cluster-sync`, `blue-team`, `golden-path`, `doctor`, `steal-work`, `step`, `master-auth`) live on the cluster and returns updated HUD JSON. |
 | `/api/v1/c2/subdivide` | `POST` | Decomposes a parent mission into 4 specialized child sub-tasks (`SUBTASK-W0..W3`) across `nanobot-swarm-0..3` with disjoint Molecular Fencing Locks. |
-| `/api/v1/c2/talk` | `POST` | Conversational bridge to local GPU Ollama (`qwen2.5-coder:7b` / `deepseek-r1:8b`) that translates natural-language prompts into live Swarm C2 actions. |
+| `/api/v1/c2/talk` | `POST` | Conversational bridge to local GPU Ollama (`nemotron-mini:4b` / `deepseek-r1:8b`) that translates natural-language prompts into live Swarm C2 actions. |
 | `/api/v1/c2/master-auth` | `POST` | Verifies Commander Master Key (`X-Swarm-Master-Key` / HMAC-SHA256 + SHA3-512 warrant) and executes sovereign Commander actions (`emergency-halt`, `resume-swarm`, `master-override`, `force-release-locks`). |
 | `/api/v1/c2/overnight-iterate` | `POST` | Triggers or configures the in-cluster autonomous overnight iteration loop across the 4 Nanobot workers (`0` Argon tokens). |

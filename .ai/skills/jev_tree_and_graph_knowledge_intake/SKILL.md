@@ -105,7 +105,7 @@ assert receipt["approved_for_tree"] is True
 ## 3. Sequenced Next Milestone (Only After Finishing RTS/TBS Interface Across All Screens)
 
 1. **Multi-Model `Jev` + Knowledge Graph + Active Live Server Evaluation:**
-   - Benchmark and compare candidate local and System 1/System 2 models (`qwen2.5-coder:7b`, `llama3.1:8b`, `gemma2:9b`, `deepseek-r1:8b`, `phi4-mini`, `phi3:latest`) examining the `Jev` decision tree, querying the Multi-Domain Knowledge Graph, and probing active live servers (`harbor`, `gitlab`, `openzfs_nas`, `openbao`, `authentik`, `opscryer_hud`).
+   - Benchmark and compare candidate local and System 1/System 2 models (`nemotron-mini:4b`, `llama3.1:8b`, `gemma2:9b`, `deepseek-r1:8b`, `phi4-mini`, `phi3:latest`) examining the `Jev` decision tree, querying the Multi-Domain Knowledge Graph, and probing active live servers (`harbor`, `gitlab`, `openzfs_nas`, `openbao`, `authentik`, `opscryer_hud`).
 2. **Pinned Announcements & Fast Incident Short-Circuit on Support Tickets:**
    - Pin active service announcements / maintenance / incident banners to the Knowledge Graph and support-ticket triage screen.
    - When an active pinned announcement matches a support ticket's service or symptom, short-circuit to a fast verified response: *"We are currently experiencing issues, and will update `#<channel>` when done."*

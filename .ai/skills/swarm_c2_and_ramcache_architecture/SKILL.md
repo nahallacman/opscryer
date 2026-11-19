@@ -161,9 +161,9 @@ python scripts/devops/gitlab_ops.py swarm c2 nanobot --nanobot-action package --
 1. **Ergonomic Top-Level Alias (`swarm nanobot ...`) & 1-Word Presets (`swarm c2 preset <mode>`)**:
    - `python scripts/devops/gitlab_ops.py swarm nanobot` (renders the 4-line `--compact` status bar by default).
    - `python scripts/devops/gitlab_ops.py swarm nanobot preset <code-blitz|security-audit|preflight-heal|deep-recon|zero-token>`:
-     - **`code-blitz`**: Morphs nanobots to `forge-replicator` (`qwen2.5-coder:7b @ gpu-worker-rtx3080`) and rebalances GPU queues.
+     - **`code-blitz`**: Morphs nanobots to `forge-replicator` (`nemotron-mini:4b @ gpu-worker-rtx3080`) and rebalances GPU queues.
      - **`security-audit`**: Morphs nanobots to `sentinel-phage` (`deepseek-r1:8b @ gpu-worker-gtx1080ti-02`).
-     - **`preflight-heal`**: Morphs nanobots to `repair-mite` (`qwen2.5-coder:3b @ gpu-worker-rtx3070ti`), runs the 5-point Swarm Doctor, and flushes ZFS state.
+     - **`preflight-heal`**: Morphs nanobots to `repair-mite` (`nemotron-mini:4b @ gpu-worker-rtx3070ti`), runs the 5-point Swarm Doctor, and flushes ZFS state.
      - **`deep-recon`**: Morphs nanobots to `scout-probe` (`llama3.1:8b @ gpu-worker-gtx1080ti-01`).
      - **`zero-token`**: Switches the Overmind Brain Provider to Tier 3 (`TIER_3_LOCAL_4GPU_OLLAMA_OVERMIND`, `0%` Argon token usage) and rebalances GPU queues across the 40 GB VRAM pool.
 2. **5-Point Swarm Doctor & Self-Healer (`swarm nanobot doctor`)**:
@@ -188,7 +188,7 @@ When executing multi-stage pipelines (such as the 8-stage Golden Path `GP-STAGE-
 3. **VRAM Weight Eviction / Reload Latency (`vram_reload_ms`):** Unpinned models require `1,200–3,800 ms` to stream weights back into VRAM.
 
 ### Self-Aware Latency Breaker & Persistent Fast-Model Takeover (`evaluate_and_coalesce_stage_chain_persistence`)
-- Before or during any multi-stage execution, the Swarm C2 engine compares multi-device scatter latency (`T_scatter`) against coalescing all stages onto the **single fastest currently-loaded warm model** (`qwen2.5-coder:7b` @ `gpu-worker-rtx3080` at `78–105 tok/s` or `qwen2.5-coder:3b` @ `gpu-worker-rtx3070ti` at `112–135 tok/s`) with **`keep_alive: -1` VRAM pinning** and **Warm KV-Cache Prefix Reuse** (`0` cross-device hops, `0` cold KV-cache re-prefills).
+- Before or during any multi-stage execution, the Swarm C2 engine compares multi-device scatter latency (`T_scatter`) against coalescing all stages onto the **single fastest currently-loaded warm model** (`nemotron-mini:4b` @ `gpu-worker-rtx3080` at `78–105 tok/s` or `nemotron-mini:4b` @ `gpu-worker-rtx3070ti` at `112–135 tok/s`) with **`keep_alive: -1` VRAM pinning** and **Warm KV-Cache Prefix Reuse** (`0` cross-device hops, `0` cold KV-cache re-prefills).
 - **Automatic Coalescing Trigger:** Whenever `T_scatter > T_SLA_budget` (breaking latency threshold) **OR** `T_scatter / T_persistent >= 1.25x` (significant stage speedup) **OR** `constrained_env=True`, the Swarm automatically activates **`SINGLE_DEVICE_PERSISTENT_FAST_MODEL`** mode, pins the loaded model (`keep_alive="-1"`), coalesces all stages onto that single device, and records the speedup in `c2_model_persistence_state` and HUD Section 8.
 
 ---
