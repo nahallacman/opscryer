@@ -247,6 +247,95 @@ class OpsCryerHydrogenCastSecurityTests(unittest.TestCase):
                 "http://ollama.corp.example:11434/api/generate",
             )
 
+    def test_p1_gateway_host_frame_ancestors_cast_catalog_and_brain_home(self) -> None:
+        # 1. Gateway Host guard blocks public IPs and empty hosts, allows loopback/RFC1918 and overrides.
+        self.assertFalse(browser._is_permitted_gateway_host(""))
+        self.assertFalse(browser._is_permitted_gateway_host("198.51.100.5:8088"))
+        public_ip = ".".join(("93", "184", "216", "34"))
+        self.assertFalse(browser._is_permitted_gateway_host(f"{public_ip}:8088"))
+        self.assertTrue(browser._is_permitted_gateway_host("127.0.0.1:8088"))
+        self.assertTrue(browser._is_permitted_gateway_host("10.0.0.5:8088"))
+        self.assertTrue(browser._is_permitted_gateway_host("192.168.1.10:8088"))
+        self.assertTrue(browser._is_permitted_gateway_host("[::1]:8088"))
+        with patch.dict(os.environ, {"OPSCRYER_ALLOWED_HOSTS": "198.51.100.5"}, clear=False):
+            self.assertTrue(browser._is_permitted_gateway_host("198.51.100.5:8088"))
+
+        # 2. OPSCRYER_FRAME_ANCESTORS configures CSP frame-ancestors; invalid tokens fall back to DENY.
+        server = browser._ReusableTCPServer(("127.0.0.1", 0), browser._build_frontend_handler())
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            def _get_headers(path: str) -> dict[str, str]:
+                conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+                try:
+                    conn.request("GET", path)
+                    resp = conn.getresponse()
+                    resp.read()
+                    return {k.lower(): v for k, v in resp.getheaders()}
+                finally:
+                    conn.close()
+
+            with patch.dict(os.environ, {"OPSCRYER_FRAME_ANCESTORS": "http://localhost:3001"}, clear=False):
+                hdrs = _get_headers("/healthz")
+                self.assertEqual(hdrs.get("content-security-policy"), "frame-ancestors http://localhost:3001")
+                self.assertNotIn("x-frame-options", hdrs)
+
+            with patch.dict(os.environ, {"OPSCRYER_FRAME_ANCESTORS": "javascript:alert(1)"}, clear=False):
+                hdrs_bad = _get_headers("/healthz")
+                self.assertEqual(hdrs_bad.get("x-frame-options"), "DENY")
+                self.assertNotIn("content-security-policy", hdrs_bad)
+
+            # 3. POST /api/v1/cast/hydrogen passes live catalog so existing catalog nodes resolve.
+            cat_body = json.dumps({"target": "team-demo-platform"}).encode("utf-8")
+            conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+            try:
+                conn.request(
+                    "POST",
+                    "/api/v1/cast/hydrogen",
+                    body=cat_body,
+                    headers={"Content-Type": "application/json", "Content-Length": str(len(cat_body))},
+                )
+                resp = conn.getresponse()
+                raw = resp.read()
+                self.assertEqual(resp.status, 200)
+                parsed = json.loads(raw.decode("utf-8"))
+                self.assertTrue(parsed["catalog_context"]["matched"])
+            finally:
+                conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        # 4. BRAIN_HOME and BRAIN_DATA_DIR discovery work cleanly across ecosystem & bridge paths.
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "brain-home"
+            custom_data = root / "custom-data"
+            home.mkdir()
+            custom_data.mkdir()
+            (home / "config.json").write_text(json.dumps({"data_dir": str(custom_data)}), encoding="utf-8")
+            clean_env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in {"OPSCRYER_BRAIN_ROOT", "BRAIN_DATA_DIR", "MESHWORKS_PREDUMP_DIR"}
+            }
+            with patch.dict(os.environ, {**clean_env, "BRAIN_HOME": str(home)}, clear=True):
+                paths = browser._resolve_ecosystem_paths()
+                self.assertEqual(paths["meshworks_graph"], custom_data / "knowledge-graph.json")
+                self.assertEqual(hydrogen_cast._default_predump_dir(), custom_data / "predumped_bundle")
+
+            direct_data = root / "direct-data"
+            with patch.dict(os.environ, {**clean_env, "BRAIN_DATA_DIR": str(direct_data)}, clear=True):
+                paths_direct = browser._resolve_ecosystem_paths()
+                self.assertEqual(paths_direct["state"], direct_data / "skill_watch_state.json")
+                self.assertEqual(hydrogen_cast._default_predump_dir(), direct_data / "predumped_bundle")
+
+        # 5. _stdlib_cast_fallback sets non-null model inside ollama_generate_payload.
+        with TemporaryDirectory() as tmp:
+            fallback_env = hydrogen_cast._stdlib_cast_fallback(target="deploy/app", bundle_dir=Path(tmp))
+            self.assertEqual(fallback_env["ollama_generate_payload"]["model"], "nemotron-mini:4b")
+
 
 if __name__ == "__main__":
     unittest.main()
