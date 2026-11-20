@@ -110,12 +110,36 @@ def configure_gateway_logging(
     return logger
 
 
+REQUEST_SOCKET_TIMEOUT_S = 15.0
+MAX_CONCURRENT_HTTP_WORKERS = 64
+
 if not issubclass(socketserver.TCPServer, socketserver.ThreadingMixIn):
     class _ReusableTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
-        """Serve concurrent portal requests and allow immediate socket reuse."""
+        """Serve concurrent portal requests within bounded thread workers and allow socket reuse."""
 
         allow_reuse_address = True
         daemon_threads = True
+        max_concurrent_workers = MAX_CONCURRENT_HTTP_WORKERS
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._worker_semaphore = threading.BoundedSemaphore(self.max_concurrent_workers)
+            super().__init__(*args, **kwargs)
+
+        def process_request(self, request: Any, client_address: Any) -> None:
+            if not self._worker_semaphore.acquire(blocking=False):
+                self.shutdown_request(request)
+                return
+            try:
+                super().process_request(request, client_address)
+            except BaseException:
+                self._worker_semaphore.release()
+                raise
+
+        def process_request_thread(self, request: Any, client_address: Any) -> None:
+            try:
+                super().process_request_thread(request, client_address)
+            finally:
+                self._worker_semaphore.release()
 
 
     # Preserve the shared constructor lookup used by browser/suite CLI mocks.
@@ -3816,6 +3840,11 @@ def _build_frontend_handler(default_api_base: str = "",
         _server_start_time: float = _gateway_start_time
         _readiness_override: bool | None = None
 
+        def setup(self) -> None:
+            if hasattr(self.request, "settimeout"):
+                self.request.settimeout(REQUEST_SOCKET_TIMEOUT_S)
+            super().setup()
+
         @classmethod
         def _get_unified_catalog(cls, *, include_ecosystem: bool) -> dict[str, Any]:
             cache_sig = (
@@ -4661,6 +4690,8 @@ def _build_frontend_handler(default_api_base: str = "",
                         _SSE_ACTIVE_STREAMS += 1
 
                     try:
+                        if hasattr(self.request, "settimeout"):
+                            self.request.settimeout(None)
                         self.send_response(200)
                         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                         self.send_header("X-Content-Type-Options", "nosniff")

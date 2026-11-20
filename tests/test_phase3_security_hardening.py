@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import http.client
 import json
 import os
@@ -17,9 +18,12 @@ OPSCRYER_ROOT = Path(__file__).resolve().parent.parent
 if str(OPSCRYER_ROOT) not in sys.path:
     sys.path.insert(0, str(OPSCRYER_ROOT))
 
+import live_metrics_poller
 import model_tier_copilot
 from opscryer.bridge import hydrogen_cast
 import opscryer_browser as browser
+import opscryer_suite_hub
+import route_registry
 
 
 class OpsCryerGatewaySecurityTests(unittest.TestCase):
@@ -335,6 +339,134 @@ class OpsCryerHydrogenCastSecurityTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             fallback_env = hydrogen_cast._stdlib_cast_fallback(target="deploy/app", bundle_dir=Path(tmp))
             self.assertEqual(fallback_env["ollama_generate_payload"]["model"], "nemotron-mini:4b")
+
+    def test_p2_bounded_server_metrics_lock_execution_modes_and_repo_hygiene(self) -> None:
+        # 1. Bounded HTTP workers and request socket timeouts (exempting SSE streams).
+        self.assertEqual(browser.REQUEST_SOCKET_TIMEOUT_S, 15.0)
+        self.assertEqual(browser.MAX_CONCURRENT_HTTP_WORKERS, 64)
+        srv = browser._ReusableTCPServer(("127.0.0.1", 0), browser._build_frontend_handler())
+        try:
+            self.assertIsInstance(srv._worker_semaphore, threading.BoundedSemaphore)
+            for _ in range(browser.MAX_CONCURRENT_HTTP_WORKERS):
+                self.assertTrue(srv._worker_semaphore.acquire(blocking=False))
+            rejected: list[object] = []
+            dummy_req = object()
+            with patch.object(srv, "shutdown_request", side_effect=rejected.append):
+                srv.process_request(dummy_req, ("127.0.0.1", 12345))
+            self.assertEqual(rejected, [dummy_req])
+            for _ in range(browser.MAX_CONCURRENT_HTTP_WORKERS):
+                srv._worker_semaphore.release()
+        finally:
+            srv.server_close()
+
+        recorded_timeouts: list[float | None] = []
+
+        class _TrackingSocket:
+            def __init__(self, real_sock: object) -> None:
+                self._sock = real_sock
+
+            def settimeout(self, value: float | None) -> None:
+                recorded_timeouts.append(value)
+                self._sock.settimeout(value)
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(self._sock, name)
+
+        stream_server = browser._ReusableTCPServer(("127.0.0.1", 0), browser._build_frontend_handler())
+        orig_get_request = stream_server.get_request
+
+        def _wrapped_get_request() -> tuple[object, object]:
+            sock, addr = orig_get_request()
+            return _TrackingSocket(sock), addr
+
+        stream_server.get_request = _wrapped_get_request  # type: ignore[method-assign]
+        t = threading.Thread(target=stream_server.serve_forever, daemon=True)
+        t.start()
+        try:
+            conn = http.client.HTTPConnection(*stream_server.server_address, timeout=5)
+            try:
+                conn.request("GET", "/healthz")
+                self.assertEqual(conn.getresponse().status, 200)
+            finally:
+                conn.close()
+
+            conn = http.client.HTTPConnection(*stream_server.server_address, timeout=5)
+            try:
+                conn.request("GET", "/api/v1/events/stream?max_events=1")
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 200)
+            finally:
+                conn.close()
+        finally:
+            stream_server.shutdown()
+            stream_server.server_close()
+            t.join(timeout=5)
+        self.assertIn(browser.REQUEST_SOCKET_TIMEOUT_S, recorded_timeouts)
+        self.assertIn(None, recorded_timeouts)
+
+        # 2. Thread-safe live metrics cache under concurrent poll & clear operations.
+        self.assertIsNotNone(live_metrics_poller._METRICS_CACHE_LOCK)
+        live_metrics_poller.clear_live_metrics_cache()
+
+        def _poll_or_clear(idx: int) -> str:
+            if idx % 5 == 0:
+                live_metrics_poller.clear_live_metrics_cache()
+                return "cleared"
+            data = live_metrics_poller.poll_live_cluster_metrics(allow_kubectl=False, ttl_seconds=60)
+            self.assertEqual(data["schema_version"], "1.0-live-metrics-stream")
+            self.assertFalse(data["live_kubectl_active"])
+            return str(data["telemetry_mode"])
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            outcomes = list(pool.map(_poll_or_clear, range(30)))
+        self.assertEqual(len(outcomes), 30)
+        self.assertTrue(all(bool(item) for item in outcomes))
+
+        # 3. Honest execution_mode annotations across route registry and Suite Hub.
+        valid_modes = {"live_io", "snapshot_derived", "simulated"}
+        for route in (*route_registry.HTML_PORTAL_ROUTES, *route_registry.API_V1_ROUTES.values()):
+            self.assertIn(route["execution_mode"], valid_modes)
+        summary = route_registry.build_route_registry_summary()
+        by_mode = summary["by_execution_mode"]
+        self.assertEqual(sum(v["html_routes"] for v in by_mode.values()), 21)
+        self.assertEqual(sum(v["api_routes"] for v in by_mode.values()), 63)
+
+        hub_catalog = opscryer_suite_hub.build_suite_application_catalog()
+        for entry in (*hub_catalog["applications"], *hub_catalog["compatibility_and_live_extensions"]):
+            self.assertIn(entry["execution_mode"], valid_modes)
+        hub_html = opscryer_suite_hub.render_suite_hub_html()
+        self.assertIn("app.execution_mode", hub_html)
+
+        # 4. Repo hygiene: agent debris removed, manifest renamed, YAML scrubbed, packaging present.
+        for deleted_rel in (
+            ".scratch/codex_burn_live_telemetry.json",
+            ".scratch/codex_burn_run.log",
+            "Dockerfile.codex-sandbox",
+            "CODEX_OVERNIGHT_SWARM_TASKS.md",
+        ):
+            self.assertFalse((OPSCRYER_ROOT / deleted_rel).exists(), msg=f"Unexpected leftover file: {deleted_rel}")
+        self.assertTrue((OPSCRYER_ROOT / "EPIC_SCOPE_MANIFEST.md").is_file())
+        self.assertTrue((OPSCRYER_ROOT / "MANIFEST.in").is_file())
+
+        yaml_text = (OPSCRYER_ROOT / "settled_production_systems.yaml").read_text(encoding="utf-8")
+        for forbidden in (
+            "subagent-flash38-kg-01",
+            "kv/data/homelab/",
+            "unseal-openbao.ps1",
+            "swarm_dispatch.py",
+            "gitlab_ops.py",
+            "check_line_endings.py",
+        ):
+            self.assertNotIn(forbidden, yaml_text)
+
+        # 5. Backstage plugin exports resolveSafeOpscryerUrl, has tests, and avoids MUI v5 sx props.
+        tsx_path = OPSCRYER_ROOT / "plugins/opscryer/src/components/OpsCryerBrowserComponent/OpsCryerBrowserComponent.tsx"
+        test_tsx_path = OPSCRYER_ROOT / "plugins/opscryer/src/components/OpsCryerBrowserComponent/OpsCryerBrowserComponent.test.tsx"
+        tsx_text = tsx_path.read_text(encoding="utf-8")
+        self.assertIn("export function resolveSafeOpscryerUrl(", tsx_text)
+        self.assertNotIn("sx={{", tsx_text)
+        self.assertTrue(test_tsx_path.is_file())
 
 
 if __name__ == "__main__":
