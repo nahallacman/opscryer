@@ -18,6 +18,7 @@ opscryer-browser = "opscryer_browser:main"
 opscryer-hub = "opscryer_suite_hub:main"
 
 [tool.setuptools]
+include-package-data = true
 packages = ["opscryer", "opscryer.bridge"]
 py-modules = [
     "action_cards",

@@ -13,7 +13,7 @@ import { useApi, configApiRef } from '@backstage/core-plugin-api';
 
 const DEFAULT_OPSCRYER_URL = 'http://localhost:8088';
 
-function resolveSafeOpscryerUrl(rawUrl: string | undefined): string {
+export function resolveSafeOpscryerUrl(rawUrl: string | undefined): string {
   const candidate = (rawUrl ?? '').trim();
   if (!candidate) {
     return DEFAULT_OPSCRYER_URL;
