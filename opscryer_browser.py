@@ -711,15 +711,16 @@ def _is_blocked_brain_ip(host_only: str) -> bool:
     )
 
 
-def _get_brain_api_url() -> str:
-    """Dynamically read and validate OPSCRYER_BRAIN_API_URL against SSRF/IMDS/credential smuggling."""
-    raw = os.environ.get("OPSCRYER_BRAIN_API_URL", "").strip().rstrip("/")
+def _get_validated_upstream_url(env_var: str) -> str:
+    """Dynamically read and validate an upstream API base URL against SSRF/IMDS/credential smuggling."""
+    raw = os.environ.get(env_var, "").strip().rstrip("/")
     if not raw or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw):
         return ""
     try:
         parsed = urlsplit(raw)
     except ValueError:
         return ""
+    # Reject non-HTTP(S) schemes, missing host, embedded credentials, query strings, or fragments
     if (
         parsed.scheme.lower() not in {"http", "https"}
         or not parsed.netloc
@@ -738,6 +739,21 @@ def _get_brain_api_url() -> str:
     return raw
 
 
+def _get_brain_api_url() -> str:
+    """Dynamically read and validate OPSCRYER_BRAIN_API_URL against SSRF/IMDS/credential smuggling."""
+    return _get_validated_upstream_url("OPSCRYER_BRAIN_API_URL")
+
+
+def _get_swarm_api_url() -> str:
+    """Dynamically read and validate optional OPSCRYER_SWARM_API_URL (headless swarm-memory/C2 backend)."""
+    return _get_validated_upstream_url("OPSCRYER_SWARM_API_URL")
+
+
+def _get_telemetry_api_url() -> str:
+    """Dynamically read and validate optional OPSCRYER_TELEMETRY_API_URL (read-only cluster telemetry backend)."""
+    return _get_validated_upstream_url("OPSCRYER_TELEMETRY_API_URL")
+
+
 def _get_brain_proxy_timeout() -> float:
     """Configurable upstream timeout for Brain Live API proxy calls (default 15s)."""
     try:
@@ -753,14 +769,15 @@ def _proxy_brain_json_request(
     method: str = "GET",
     body_bytes: bytes | None = None,
     timeout_s: float | None = None,
+    include_brain_token: bool = True,
 ) -> tuple[int, dict[str, Any]]:
-    """Forward a bounded no-redirect JSON request to Central Brain with optional Bearer auth."""
+    """Forward a bounded no-redirect JSON request to Central Brain or another validated local backend."""
     if not brain_url:
         return 503, {"error": "OPSCRYER_BRAIN_API_URL not configured"}
     headers: dict[str, str] = {"User-Agent": "OpsCryer-Browser/2.0"}
     if body_bytes is not None:
         headers["Content-Type"] = "application/json"
-    token = os.environ.get("OPSCRYER_BRAIN_API_TOKEN", "").strip()
+    token = os.environ.get("OPSCRYER_BRAIN_API_TOKEN", "").strip() if include_brain_token else ""
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
@@ -1957,11 +1974,93 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       max-height: 140px;
       overflow-y: auto;
     }
+    #inline-world-map-stage {
+      display: none;
+      flex: 1;
+      min-height: 360px;
+      flex-direction: column;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      overflow: hidden;
+      background: #040813;
+      content-visibility: auto;
+      contain-intrinsic-size: auto none auto 480px;
+    }
+    .inline-wm-toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.4rem;
+      flex-wrap: wrap;
+      padding: 0.38rem 0.65rem;
+      background: #0B1222;
+      border-bottom: 1px solid #1E293B;
+    }
+    .inline-wm-canvas-wrap {
+      position: relative;
+      flex: 1;
+      min-height: 290px;
+      background: radial-gradient(circle at 50% 40%, #0B152A 0%, #03060F 80%);
+    }
+    canvas#inline-wm-canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: crosshair;
+    }
+    .inline-wm-hud-strip {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.45rem;
+      flex-wrap: wrap;
+      padding: 0.3rem 0.65rem;
+      background: #09101E;
+      border-top: 1px solid #1E293B;
+      font-size: 0.7rem;
+    }
+    #inline-wm-group-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.25rem;
+      padding: 0.28rem 0.65rem;
+      background: #060B16;
+      border-top: 1px solid #1E293B;
+      max-height: 62px;
+      overflow-y: auto;
+    }
+    .wm-unit-chip { font-size: 0.66rem; padding: 0.16rem 0.4rem; border-width: 1px; background: #0F172A; }
+    .wm-unit-chip.active-subgroup { box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.45); background: rgba(34, 197, 94, 0.16); }
+    .wm-group-tab { font-size: 0.65rem; padding: 0.14rem 0.36rem; border-color: #334155; }
+    .wm-group-tab.populated { border-color: var(--amber); color: var(--amber); }
+    .wm-layer-pill { font-size: 0.66rem; padding: 0.15rem 0.4rem; border-color: #475569; }
+    dialog#wm-inline-forge-dialog {
+      border: 1px solid var(--cyan);
+      border-radius: 10px;
+      background: #0B1222;
+      color: var(--text);
+      max-width: 640px;
+      width: 92vw;
+      padding: 1rem;
+    }
+    dialog[open]#wm-inline-forge-dialog {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+    dialog:modal { overscroll-behavior: contain; }
+    dialog::backdrop {
+      background: rgba(2, 6, 23, 0.78);
+      overflow: hidden;
+      overscroll-behavior: contain;
+    }
+__WORKSPACE_LAYOUT_CSS__
   </style>
 </head>
 <body>
   <nav class="page-navigation" aria-label="Portal navigation">
     <div class="nav-pill-group">
+      <a href="/world-map">🗺️ 2.5D World Map</a>
       <a href="/chat">Ticket Concierge Portal</a>
       <a href="/tactical-deck" style="border-color:var(--amber);color:var(--amber);">⚔️ Tactical Deck</a>
       <a href="/hub">🧭 Suite Hub</a>
@@ -2062,6 +2161,8 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       </div>
       <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
         <span style="font-size:0.71rem;color:var(--muted);">🖱️ Click = Select/Inspect • Double-Click / [Q] = Dive • Ctrl/Alt+Wheel = Layer Zoom • [W]/Esc = Ascend</span>
+        <button type="button" id="toggle-world-map-btn" onclick="toggleWorldMapView()" style="border-color:var(--amber);color:var(--amber);">🗺️ 2.5D World Map View</button>
+        <a href="/world-map" style="text-decoration:none;font-size:0.71rem;font-weight:700;color:var(--cyan);padding:0.2rem 0.45rem;border:1px solid rgba(56,189,248,0.4);border-radius:6px;background:#0F172A;">↗ Full World Map</a>
         <button type="button" onclick="enterSelectedBoxLayer()">↘ Dive Selected [Q]</button>
         <button type="button" onclick="ascendBoxLayer()">⬆ Ascend Layer [W]</button>
         <button type="button" onclick="resetToRootLayer()">🏠 Root [L0]</button>
@@ -2137,8 +2238,65 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       </div>
     </section>
 
+    <!-- OPTIONAL ENV-DRIVEN SWARM C2, DDR4 RAMCACHE & LAUNCHPAD PANEL -->
+    <section id="opscryer-swarm-c2-panel" aria-label="Swarm C2 RAMCache and Launchpad Panel">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+          <strong style="color:var(--green);">🧠 Swarm C2, DDR4 RAMCache &amp; Launchpad</strong>
+          <span class="badge" id="swarm-c2-status-badge" style="border-color:var(--cyan);color:var(--cyan);">Standalone (toggleable via ⚙️ Panels)</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;">
+          <div id="swarm-c2-links-strip" style="display:flex;gap:0.3rem;flex-wrap:wrap;"></div>
+          <button type="button" id="swarm-c2-refresh-btn" onclick="refreshSwarmC2Panel()">🔄 Refresh C2</button>
+        </div>
+      </div>
+      <div class="swarm-c2-grid" id="swarm-c2-cards">
+        <div class="swarm-c2-card"><strong>RAMCache &amp; ZFS Checkpoint</strong><div style="color:var(--muted);">Configure OPSCRYER_SWARM_API_URL to connect headless swarm-memory.</div></div>
+      </div>
+    </section>
+
     <!-- THE ENCAPSULATED BOXES FOR THE ACTIVE LAYER -->
     <div id="browser-children-list" aria-label="Encapsulated Layer Boxes"></div>
+
+    <!-- INLINE 2.5D WARCRAFT III / RTS WORLD MAP VIEW -->
+    <section id="inline-world-map-stage" aria-label="2.5D RTS Knowledge Graph World Map">
+      <div class="inline-wm-toolbar">
+        <div style="display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;">
+          <select id="inline-wm-layout-mode" aria-label="World Map Grouping">
+            <option value="unit_type">Group: By Unit Type</option>
+            <option value="domain_squads">Group: Domain Squads</option>
+            <option value="cloud_3d">Group: 3D Orbital Cloud</option>
+          </select>
+          <select id="inline-wm-projection-mode" aria-label="World Map Projection">
+            <option value="wc3_25d">Camera: 2.5D WC3 Tactical</option>
+            <option value="top_2d">Camera: Top-Down Strategic</option>
+            <option value="cloud_3d">Camera: 3D Cloud Orbit</option>
+          </select>
+          <button type="button" id="inline-wm-open-forge-btn" style="border-color:var(--amber);color:var(--amber);">🎨 Unit Forge</button>
+          <button type="button" id="inline-wm-scale-600-btn">🚀 600 Units</button>
+          <button type="button" id="inline-wm-fit-btn">🗺️ Fit World</button>
+          <button type="button" id="inline-wm-isolate-btn">🔍 Isolate</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+          <span class="fps-badge" id="inline-wm-fps-pill">⚡ 60 FPS</span>
+          <a href="/world-map" style="text-decoration:none;font-size:0.7rem;font-weight:700;color:var(--cyan);">↗ Open Dedicated Portal</a>
+        </div>
+      </div>
+      <div class="inline-wm-canvas-wrap">
+        <canvas id="inline-wm-canvas" aria-label="Inline 2.5D RTS Knowledge Graph Canvas"></canvas>
+      </div>
+      <div class="inline-wm-hud-strip">
+        <span id="inline-wm-status" style="color:var(--cyan);font-weight:700;">Ready • Drag Marquee • Shift/Ctrl/Alt Click • [Alt] Peek</span>
+        <div id="inline-wm-group-tabs" style="display:flex;align-items:center;gap:0.22rem;flex-wrap:wrap;"></div>
+        <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+          <label><input type="checkbox" id="inline-wm-ov-health" checked="checked" /> Vitals</label>
+          <label><input type="checkbox" id="inline-wm-ov-children" checked="checked" /> Child Pips</label>
+          <label><input type="checkbox" id="inline-wm-ov-beams" checked="checked" /> Beams</label>
+          <label><input type="checkbox" id="inline-wm-ov-alerts" checked="checked" /> Alerts</label>
+        </div>
+      </div>
+      <div id="inline-wm-group-grid" aria-label="Selected Squad Units"></div>
+    </section>
   </main>
 
   <!-- COLLAPSIBLE TACTICAL TOOLS DRAWER (PATHFINDER, JEV SIMULATOR, GRAPH Q&A) -->
@@ -2189,6 +2347,7 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
         <button type="button" onclick="resetToRootLayer()" style="padding:0.15rem 0.45rem;font-size:0.66rem;">🏠 Root L0</button>
       </div>
       <div id="rts-minimap-blips" style="display:flex;flex-wrap:wrap;gap:0.25rem;padding:0.3rem;background:#030712;border:1px solid #1E293B;border-radius:6px;min-height:60px;max-height:86px;overflow-y:auto;align-content:flex-start;"></div>
+      <canvas id="inline-wm-minimap" width="220" height="84" style="display:none;width:100%;height:84px;border-radius:6px;border:1px solid #334155;cursor:pointer;"></canvas>
     </section>
 
     <!-- CENTER: WIREFRAME PORTRAIT + VITALS + 6 CONSISTENT STAT SLOTS -->
@@ -2243,6 +2402,46 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       </div>
     </section>
   </footer>
+
+  <dialog id="wm-inline-forge-dialog" closedby="any" aria-labelledby="wm-unit-forge-title">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <h2 id="wm-unit-forge-title" style="margin:0;font-size:1rem;color:var(--amber);">🎨 Dynamic Unit Type &amp; Complex Icon Forge</h2>
+      <form method="dialog"><button type="submit" value="cancel">✕ Close</button></form>
+    </div>
+    <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+      <canvas id="wm-forge-preview-canvas" width="96" height="96" style="border:1px solid var(--cyan);border-radius:8px;background:#020617;"></canvas>
+      <div style="flex:1;display:grid;grid-template-columns:1fr 1fr;gap:0.4rem;">
+        <label style="font-size:0.72rem;">Type ID <input id="wm-forge-type-id" type="text" value="custom_squad_unit" autofocus="autofocus" style="width:100%;" /></label>
+        <label style="font-size:0.72rem;">Display Name <input id="wm-forge-display-name" type="text" value="Custom Squad Unit" style="width:100%;" /></label>
+        <label style="font-size:0.72rem;">Primary Hex <input id="wm-forge-primary" type="text" value="#38BDF8" style="width:100%;" /></label>
+        <label style="font-size:0.72rem;">Accent Hex <input id="wm-forge-accent" type="text" value="#F59E0B" style="width:100%;" /></label>
+        <label style="font-size:0.72rem;">Formation <select id="wm-forge-formation" style="width:100%;"><option value="hex">Hex</option><option value="ring">Ring</option><option value="grid">Grid</option><option value="orbital">Orbital</option></select></label>
+        <label style="font-size:0.72rem;">Elevation Z <input id="wm-forge-z-elev" type="number" min="0" max="200" value="44" style="width:100%;" /></label>
+      </div>
+    </div>
+    <label style="font-size:0.72rem;">Match Node Kinds (CSV) <input id="wm-forge-match-kinds" type="text" value="engineering_project" style="width:100%;" /></label>
+    <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+      <strong style="font-size:0.72rem;color:var(--cyan);">Vector Layers:</strong>
+      <select id="wm-forge-layer-shape">
+        <option value="hex">Hex</option><option value="shield">Shield</option><option value="star">Star</option>
+        <option value="diamond">Diamond</option><option value="ring">Ring</option><option value="circle">Circle</option>
+        <option value="triangle">Triangle</option><option value="cross">Cross</option><option value="pill">Pill</option>
+      </select>
+      <input id="wm-forge-layer-radius" type="number" min="4" max="30" value="14" style="width:62px;" />
+      <input id="wm-forge-layer-color" type="text" value="#22C55E" style="width:82px;" />
+      <button type="button" id="wm-forge-add-layer-btn">+ Add Layer</button>
+    </div>
+    <div id="wm-forge-layer-list" style="display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;"></div>
+    <label style="font-size:0.72rem;">Optional Custom SVG (Strictly Geometry-Sanitized)
+      <textarea id="wm-forge-svg-input" rows="3" style="width:100%;" placeholder="<svg viewBox='0 0 64 64'><path d='M32 6 L58 54 L6 54 Z' fill='#38BDF8'/></svg>"></textarea>
+    </label>
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <label style="font-size:0.72rem;"><input type="checkbox" id="wm-forge-assign-selected" checked="checked" /> Assign to currently selected units</label>
+      <button type="button" id="wm-forge-save-btn" style="border-color:var(--green);color:var(--green);">💾 Save &amp; Bake Sprite</button>
+    </div>
+    <div id="wm-forge-error" role="status" style="font-size:0.72rem;color:var(--amber);"></div>
+  </dialog>
+__WORKSPACE_LAYOUT_DIALOG__
 
   <script>
     const STANDALONE_DEMO_DATASET = __DEMO_JSON__;
@@ -2441,11 +2640,13 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
           this.catalog = STANDALONE_DEMO_DATASET;
           badge.textContent = 'STANDALONE_MOCK';
           this.rebuildFastIndex();
+          if (typeof window !== 'undefined' && typeof window.syncInlineWorldMapCatalog === 'function') window.syncInlineWorldMapCatalog();
           return;
         }
         if (this.mode === 'CUSTOM_JSON_PACK') {
           badge.textContent = 'CUSTOM_JSON_PACK';
           this.rebuildFastIndex();
+          if (typeof window !== 'undefined' && typeof window.syncInlineWorldMapCatalog === 'function') window.syncInlineWorldMapCatalog();
           return;
         }
         try {
@@ -2465,6 +2666,7 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
           badge.textContent = 'FALLBACK_DEMO';
         }
         this.rebuildFastIndex();
+        if (typeof window !== 'undefined' && typeof window.syncInlineWorldMapCatalog === 'function') window.syncInlineWorldMapCatalog();
       },
 
       validateCatalogClientSide(c) {
@@ -3029,7 +3231,7 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
         a.addEventListener('click', ev => {
           if (ev && (ev.ctrlKey || ev.metaKey || ev.shiftKey)) return;
           const href = a.getAttribute ? a.getAttribute('href') : '';
-          if (href && href.startsWith('/')) {
+          if (href && href.startsWith('/') && href !== '/world-map') {
             if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
             openIntegratedOpsTool(href, true);
           }
@@ -3720,6 +3922,14 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       $('browser-qa-output').textContent = JSON.stringify({adapter_mode: SpatialGraphAdapter.mode, query: q, matched_node_id: focusId, jev_policy_id: sim.policy_id, required_it_tickets: sim.required_it_tickets});
     }
     function handleSpatialKeydown(ev) {
+      if (typeof window !== 'undefined' && window.workspaceLayoutController && window.workspaceLayoutController.handleKeydown(ev)) return;
+      const wlDlg = $('workspace-layout-dialog');
+      const forgeDlg = $('wm-inline-forge-dialog');
+      if ((wlDlg && wlDlg.open) || (forgeDlg && forgeDlg.open)) return;
+      if (inlineWmActive) {
+        handleInlineWorldMapKeydown(ev);
+        return;
+      }
       if (!ev || ev.ctrlKey || ev.metaKey || ev.altKey) return;
       const tgt = ev.target;
       const tag = tgt && tgt.tagName ? String(tgt.tagName).toUpperCase() : '';
@@ -3728,15 +3938,238 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       if (k === 'q' || k === 'Q') enterSelectedBoxLayer();
       else if (k === 'w' || k === 'W' || k === 'Escape' || k === 'Backspace') ascendBoxLayer();
     }
+__WORLD_MAP_ENGINE_JS__
+    let inlineWmActive = false;
+    let inlineWmController = null;
+    let inlineWmForge = null;
+    let lastWmCatalogRef = null;
+
+    function syncInlineWorldMapCatalog() {
+      if (inlineWmController && SpatialGraphAdapter.catalog && lastWmCatalogRef !== SpatialGraphAdapter.catalog) {
+        lastWmCatalogRef = SpatialGraphAdapter.catalog;
+        inlineWmController.setCatalog(SpatialGraphAdapter.catalog, false);
+      }
+    }
+
+    function ensureInlineWorldMapController() {
+      if (inlineWmController || typeof window === 'undefined' || !window.OpsCryerWorldMap) return inlineWmController;
+      inlineWmController = window.OpsCryerWorldMap.createWorldMapController({
+        ids: {
+          container: 'inline-world-map-stage',
+          canvas: 'inline-wm-canvas',
+          minimap: 'inline-wm-minimap',
+          groupGrid: 'inline-wm-group-grid',
+          groupTabs: 'inline-wm-group-tabs',
+          statusLine: 'inline-wm-status',
+          fpsPill: 'inline-wm-fps-pill'
+        },
+        getCurrentCatalog: () => SpatialGraphAdapter.catalog,
+        onSelectionChange: (selectedIds, primaryId) => {
+          if (primaryId && SpatialGraphAdapter.getNode(primaryId)) {
+            SpatialGraphAdapter.inspectObjectInOuterFrame(primaryId);
+          }
+        }
+      });
+      if (SpatialGraphAdapter.catalog) {
+        lastWmCatalogRef = SpatialGraphAdapter.catalog;
+        inlineWmController.setCatalog(SpatialGraphAdapter.catalog, false);
+      }
+      const apiBase = (SpatialGraphAdapter && SpatialGraphAdapter.apiBase) ? SpatialGraphAdapter.apiBase : (DEFAULT_API_BASE || '');
+      inlineWmForge = window.OpsCryerWorldMap.initForgeDialog('wm-inline-forge-dialog', () => inlineWmController, apiBase);
+
+      const lm = $('inline-wm-layout-mode');
+      if (lm) lm.onchange = ev => inlineWmController.setMode(ev.target.value);
+      const pm = $('inline-wm-projection-mode');
+      if (pm) pm.onchange = ev => inlineWmController.setProjection(ev.target.value);
+      const ofb = $('inline-wm-open-forge-btn');
+      if (ofb && inlineWmForge) ofb.onclick = () => inlineWmForge.openForge(inlineWmController.getState().activeSubgroupType);
+      const fal = $('wm-forge-add-layer-btn');
+      if (fal && inlineWmForge) fal.onclick = () => inlineWmForge.addLayerFromInputs();
+      const fsb = $('wm-forge-save-btn');
+      if (fsb && inlineWmForge) fsb.onclick = () => inlineWmForge.saveForgeUnitType();
+      ['wm-forge-primary', 'wm-forge-accent', 'wm-forge-svg-input'].forEach(fid => {
+        const el = $(fid);
+        if (el && inlineWmForge) el.oninput = () => inlineWmForge.renderForgePreview();
+      });
+      const oh = $('inline-wm-ov-health');
+      if (oh) oh.onchange = ev => inlineWmController.setOverlay('health_bar', ev.target.checked);
+      const oc = $('inline-wm-ov-children');
+      if (oc) oc.onchange = ev => inlineWmController.setOverlay('child_count', ev.target.checked);
+      const ob = $('inline-wm-ov-beams');
+      if (ob) ob.onchange = ev => inlineWmController.setOverlay('dependency_beam', ev.target.checked);
+      const oa = $('inline-wm-ov-alerts');
+      if (oa) oa.onchange = ev => inlineWmController.setOverlay('alert_pulse', ev.target.checked);
+      const ib = $('inline-wm-isolate-btn');
+      if (ib) ib.onclick = () => { const s = inlineWmController.getState(); s.isolateSelected = !s.isolateSelected; s.dirtyRender = true; };
+      const fb = $('inline-wm-fit-btn');
+      if (fb) fb.onclick = () => inlineWmController.fitCameraToWorld();
+      const sb = $('inline-wm-scale-600-btn');
+      if (sb) sb.onclick = async () => {
+        try {
+          const st = inlineWmController.getState();
+          const res = await fetch((apiBase || '') + '/api/v1/world-map/layout?mode=' + encodeURIComponent(st.layoutMode) + '&nodes=600');
+          if (res.ok) { const lay = await res.json(); inlineWmController.applyLayout(lay); }
+        } catch (_e) {}
+      };
+      return inlineWmController;
+    }
+
+    function toggleWorldMapView(forceState) {
+      const next = typeof forceState === 'boolean' ? forceState : !inlineWmActive;
+      inlineWmActive = next;
+      const boxList = $('browser-children-list');
+      const wmStage = $('inline-world-map-stage');
+      const blips = $('rts-minimap-blips');
+      const wmMini = $('inline-wm-minimap');
+      const btn = $('toggle-world-map-btn');
+      if (boxList && boxList.style) boxList.style.display = next ? 'none' : '';
+      if (wmStage && wmStage.style) wmStage.style.display = next ? 'flex' : 'none';
+      if (blips && blips.style) blips.style.display = next ? 'none' : 'flex';
+      if (wmMini && wmMini.style) wmMini.style.display = next ? 'block' : 'none';
+      if (btn) btn.textContent = next ? '📦 Layer Boxes View' : '🗺️ 2.5D World Map View';
+      const ctrl = next ? ensureInlineWorldMapController() : inlineWmController;
+      if (next && ctrl) {
+        syncInlineWorldMapCatalog();
+        ctrl.startLoop();
+      } else if (ctrl) {
+        ctrl.stopLoop();
+      }
+      return inlineWmActive;
+    }
+
+    function handleInlineWorldMapKeydown(ev) {
+      if (!inlineWmActive || !inlineWmController) return;
+      const tag = (ev && ev.target && ev.target.tagName) ? ev.target.tagName.toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const forgeDlg = $('wm-inline-forge-dialog');
+      if (forgeDlg && forgeDlg.open) return;
+      const st = inlineWmController.getState();
+      if (ev.key === 'Alt') { st.altPeekHeld = true; return; }
+      const kl = String((ev && ev.key) || '').toLowerCase();
+      st.keysDown.add(kl);
+      if (ev.key === 'Tab') { if (ev.preventDefault) ev.preventDefault(); inlineWmController.cycleSubgroup(Boolean(ev.shiftKey)); }
+      else if (kl >= '1' && kl <= '9') { inlineWmController.handleControlGroupKey(Number(kl), ev); }
+      else if (kl === 'f') { inlineWmController.centerOnIds(st.selectedIds); }
+      else if (ev.key === ' ' || ev.key === 'Home') { if (ev.preventDefault) ev.preventDefault(); inlineWmController.fitCameraToWorld(); }
+    }
+
+    function handleInlineWorldMapKeyup(ev) {
+      if (!inlineWmController) return;
+      const st = inlineWmController.getState();
+      if (ev && ev.key === 'Alt') st.altPeekHeld = false;
+      st.keysDown.delete(String((ev && ev.key) || '').toLowerCase());
+    }
+
     if (typeof document !== 'undefined' && document.addEventListener) {
+      document.addEventListener('keyup', handleInlineWorldMapKeyup);
       document.addEventListener('keydown', handleSpatialKeydown);
     }
+__WORKSPACE_LAYOUT_JS__
+    async function refreshSwarmC2Panel() {
+      const badge = $('swarm-c2-status-badge');
+      const cards = $('swarm-c2-cards');
+      if (!badge || !cards || typeof fetch !== 'function') return;
+      const apiBase = (SpatialGraphAdapter && SpatialGraphAdapter.apiBase) ? SpatialGraphAdapter.apiBase : (DEFAULT_API_BASE || '');
+      try {
+        const res = await fetch((apiBase || '') + '/api/v1/swarm/c2-summary', {cache: 'no-store'});
+        if (!res.ok) { badge.textContent = 'C2 HTTP ' + res.status; return; }
+        const data = await res.json();
+        if (!data || !data.enabled) {
+          badge.textContent = 'Standalone (set OPSCRYER_SWARM_API_URL to link live C2)';
+          return;
+        }
+        badge.textContent = 'LIVE C2 • ' + String(data.status || 'connected');
+        if (typeof cards.replaceChildren === 'function') {
+          const makeCard = (title, body) => {
+            const d = mk('div');
+            d.className = 'swarm-c2-card';
+            const st = mk('strong');
+            st.textContent = title;
+            const p = mk('div');
+            p.style.color = 'var(--muted)';
+            p.textContent = body;
+            d.appendChild(st);
+            d.appendChild(p);
+            return d;
+          };
+          const ram = data.ramcache || {};
+          const iss = data.issues || {};
+          cards.replaceChildren(
+            makeCard('DDR4 RAMCache', 'Gen ' + String(ram.store_generation || 0) + ' • Hits ' + String(ram.cache_hits || 0) + ' • Misses ' + String(ram.cache_misses || 0)),
+            makeCard('Swarm Issue Broker', String(iss.total_issues || 0) + ' tracked • ' + String(iss.mr_ready_count || 0) + ' MR-ready'),
+            makeCard('ZFS Checkpoint', String(ram.last_checkpoint_at || 'Pending') + ' • ' + String(ram.last_checkpoint_sha256 || '').slice(0, 12))
+          );
+        }
+      } catch (_err) {
+        badge.textContent = 'Swarm C2 Offline / Standalone';
+      }
+    }
+
+    async function bootstrapWorkspaceRuntimeConfig() {
+      if (typeof fetch !== 'function' || typeof window === 'undefined' || !window.location || !window.location.hostname) return;
+      const apiBase = (SpatialGraphAdapter && SpatialGraphAdapter.apiBase) ? SpatialGraphAdapter.apiBase : (DEFAULT_API_BASE || '');
+      try {
+        const res = await fetch((apiBase || '') + '/api/v1/workspace/config', {cache: 'no-store'});
+        if (!res.ok) return;
+        const cfg = await res.json();
+        const links = (cfg && cfg.integrations && Array.isArray(cfg.integrations.nav_links)) ? cfg.integrations.nav_links : [];
+        const strip = $('swarm-c2-links-strip');
+        if (strip && links.length && typeof strip.replaceChildren === 'function') {
+          const nodes = links.map(item => {
+            const a = mk('a');
+            a.href = String(item.href || '/');
+            a.textContent = String(item.label || 'Link');
+            if (a.href.indexOf('http://') === 0 || a.href.indexOf('https://') === 0) {
+              a.target = '_blank';
+              a.rel = 'noopener noreferrer';
+            }
+            a.style.cssText = 'color:var(--cyan);font-size:0.7rem;text-decoration:none;border:1px solid #334155;border-radius:6px;padding:0.15rem 0.45rem;background:#0F172A;';
+            return a;
+          });
+          strip.replaceChildren(...nodes);
+        }
+      } catch (_err) {}
+    }
+
+    window.refreshSwarmC2Panel = refreshSwarmC2Panel;
+    window.syncInlineWorldMapCatalog = syncInlineWorldMapCatalog;
+    window.toggleWorldMapView = toggleWorldMapView;
     SpatialGraphAdapter.init();
     window.SpatialGraphAdapter = SpatialGraphAdapter;
+    if (typeof window !== 'undefined' && window.OpsCryerWorkspaceLayout) {
+      window.workspaceLayoutController = window.OpsCryerWorkspaceLayout.createWorkspaceLayoutController({
+        footerId: 'rts-bottom-perimeter-console',
+        pageMode: 'browser',
+        bindKeydown: false,
+        getActiveView: () => (inlineWmActive ? 'world_map' : 'boxes'),
+        setActiveView: v => toggleWorldMapView(v === 'world_map'),
+        onLayoutChange: st => {
+          if (st && st.panels && st.panels.swarm_c2) refreshSwarmC2Panel();
+        }
+      });
+      bootstrapWorkspaceRuntimeConfig();
+    }
   </script>
 </body>
 </html>
 """
+    from world_map_engine import build_world_map_engine_js
+    from workspace_layout import (
+        build_workspace_layout_css,
+        build_workspace_layout_dialog_html,
+        build_workspace_layout_js,
+    )
+
+    world_map_js = build_world_map_engine_js().replace("</", "<\\/")
+    workspace_layout_css = build_workspace_layout_css()
+    workspace_layout_dialog = build_workspace_layout_dialog_html(include_view_switcher=True)
+    workspace_layout_js = build_workspace_layout_js().replace("</", "<\\/")
+    html = (
+        html.replace("__WORKSPACE_LAYOUT_CSS__", workspace_layout_css)
+        .replace("__WORKSPACE_LAYOUT_DIALOG__", workspace_layout_dialog)
+        .replace("__WORLD_MAP_ENGINE_JS__", world_map_js)
+        .replace("__WORKSPACE_LAYOUT_JS__", workspace_layout_js)
+    )
     # Escape "</" so embedded JSON can never terminate the <script> element early, and compact <script> whitespace
     s_start = html.index("<script>") + len("<script>")
     s_end = html.index("</script>")
@@ -4470,6 +4903,16 @@ def _build_frontend_handler(default_api_base: str = "",
                     self._send_bytes(200, render_tactical_security_deck_html().encode("utf-8"),
                                      "text/html; charset=utf-8")
                     return
+                if url.path == "/world-map":
+                    from world_map_engine import render_world_map_html
+
+                    if url.query:
+                        raise ValueError("Invalid query parameters")
+                    overlay_on = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
+                    wm_catalog = deepcopy(self._get_unified_catalog(include_ecosystem=overlay_on))
+                    self._send_bytes(200, render_world_map_html(catalog=wm_catalog).encode("utf-8"),
+                                     "text/html; charset=utf-8")
+                    return
                 if url.path in ("/chat", "/portal") and not url.query:
                     from ticket_chat_portal import render_concierge_chat_html
 
@@ -4562,6 +5005,10 @@ def _build_frontend_handler(default_api_base: str = "",
                     "/api/v1/flight-recorder/capsules": {"capsule_id"},
                     "/api/v1/flight-recorder/export": set(),
                     "/api/v1/flight-recorder/replay": set(),
+                    "/api/v1/world-map/layout": {"scope", "mode", "nodes"},
+                    "/api/v1/world-map/unit-types": set(),
+                    "/api/v1/workspace/config": set(),
+                    "/api/v1/swarm/c2-summary": set(),
                 }
                 if url.path not in allowed:
                     self._send_json(404, {"error": "Unknown API route"})
@@ -4593,6 +5040,79 @@ def _build_frontend_handler(default_api_base: str = "",
                     from openapi_spec import build_openapi_v3_spec
 
                     payload = build_openapi_v3_spec()
+                elif url.path == "/api/v1/world-map/unit-types":
+                    from unit_archetypes import list_unit_types
+
+                    payload = list_unit_types()
+                elif url.path == "/api/v1/workspace/config":
+                    from workspace_layout import build_workspace_config_payload
+
+                    payload = build_workspace_config_payload(
+                        brain_api_enabled=bool(_get_brain_api_url()),
+                        swarm_c2_enabled=bool(_get_swarm_api_url()),
+                        telemetry_api_enabled=bool(_get_telemetry_api_url()),
+                    )
+                elif url.path == "/api/v1/swarm/c2-summary":
+                    swarm_url = _get_swarm_api_url()
+                    if not swarm_url:
+                        payload = {
+                            "schema_version": "1.0-swarm-c2-summary",
+                            "enabled": False,
+                            "status": "standalone",
+                            "ramcache": {},
+                            "issues": {"total_issues": 0, "mr_ready_count": 0},
+                        }
+                    else:
+                        st_ram, ram_data = _proxy_brain_json_request(
+                            swarm_url, "/api/v1/ramcache/stats", timeout_s=4.0, include_brain_token=False
+                        )
+                        st_iss, iss_data = _proxy_brain_json_request(
+                            swarm_url, "/api/v1/issues", timeout_s=4.0, include_brain_token=False
+                        )
+                        issues_list = iss_data.get("issues", []) if (st_iss == 200 and isinstance(iss_data, dict)) else []
+                        mr_ready = sum(
+                            1 for item in issues_list
+                            if isinstance(item, dict) and str(item.get("status") or "") == "mr_ready"
+                        )
+                        payload = {
+                            "schema_version": "1.0-swarm-c2-summary",
+                            "enabled": True,
+                            "status": "connected" if (st_ram == 200 or st_iss == 200) else "unreachable",
+                            "ramcache": ram_data if st_ram == 200 else {},
+                            "issues": {"total_issues": len(issues_list), "mr_ready_count": mr_ready},
+                        }
+                elif url.path == "/api/v1/world-map/layout":
+                    from world_map_engine import WORLD_MAP_MODES, build_world_map_layout
+
+                    mode_val = query.get("mode", ["unit_type"])[0]
+                    if mode_val not in WORLD_MAP_MODES:
+                        raise ValueError("Invalid query parameters")
+                    scope_val = query.get("scope", [""])[0]
+                    if "scope" in query and not re.match(r"^[a-zA-Z0-9_.-]{1,64}$", scope_val):
+                        raise ValueError("Invalid query parameters")
+                    if "nodes" in query:
+                        from scale_benchmark import _parse_scale_nodes, generate_synthetic_enterprise_graph
+
+                        wm_catalog = generate_synthetic_enterprise_graph(_parse_scale_nodes(query["nodes"][0]))
+                    else:
+                        brain_url = _get_brain_api_url()
+                        if brain_url:
+                            qs_parts = ["live=0"]
+                            if scope_val:
+                                qs_parts.insert(0, f"scope={urllib.parse.quote(scope_val)}")
+                            status_code, brain_payload = _proxy_brain_json_request(
+                                brain_url, f"/api/v1/opscryer/graph?{'&'.join(qs_parts)}"
+                            )
+                            # Reject non-2xx Brain responses or malformed graph catalogs before computing layout
+                            if status_code >= 400 or not isinstance(brain_payload, dict) or not isinstance(brain_payload.get("nodes"), list):
+                                err_body = brain_payload if isinstance(brain_payload, dict) else {"error": "Brain API unavailable"}
+                                self._send_json(status_code if status_code >= 400 else 503, err_body)
+                                return
+                            wm_catalog = brain_payload
+                        else:
+                            overlay_on = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
+                            wm_catalog = deepcopy(self._get_unified_catalog(include_ecosystem=overlay_on))
+                    payload = build_world_map_layout(wm_catalog, mode=mode_val, scope=scope_val)
                 elif url.path == "/api/v1/brain/scopes":
                     brain_url = _get_brain_api_url()
                     if not brain_url:
@@ -5117,6 +5637,7 @@ def _build_frontend_handler(default_api_base: str = "",
                     "/api/v1/flight-recorder/replay",
                     "/api/v1/nanomachine-swarm/cast",
                     "/api/v1/cast/hydrogen",
+                    "/api/v1/world-map/unit-types",
                 }
                 if url.path not in supported_post_routes:
                     if url.path.startswith("/api/v1/"):
@@ -5273,6 +5794,20 @@ def _build_frontend_handler(default_api_base: str = "",
                         url.path, method="POST", query={}, body=body
                     )
                     self._send_json(status, payload)
+                    return
+
+                if url.path == "/api/v1/world-map/unit-types":
+                    if content_length > 32768:
+                        self._send_json(400, {"error": "Request body exceeds 32 KiB limit"})
+                        return
+                    from unit_archetypes import upsert_custom_unit_type
+
+                    try:
+                        saved = upsert_custom_unit_type(body)
+                    except ValueError as exc:
+                        self._send_json(400, {"error": str(exc)})
+                        return
+                    self._send_json(200, {"ok": True, "unit_type": saved})
                     return
 
                 if url.path == "/api/v1/cast/hydrogen":
