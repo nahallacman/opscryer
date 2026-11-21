@@ -36,7 +36,7 @@ class WorkspaceLayoutPythonTests(unittest.TestCase):
     """Verify presets, nav link sanitization, HTML <dialog> guidance, and SSRF protection."""
 
     def test_presets_cover_all_declared_panel_ids(self) -> None:
-        self.assertEqual(len(LAYOUT_PANELS), 12)
+        self.assertEqual(len(LAYOUT_PANELS), 14)
         for preset_id in ("full", "iframe", "minimal", "triage"):
             self.assertIn(preset_id, LAYOUT_PRESETS)
             self.assertEqual(set(LAYOUT_PRESETS[preset_id]["panels"].keys()), PANEL_IDS)

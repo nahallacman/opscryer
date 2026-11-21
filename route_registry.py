@@ -274,6 +274,9 @@ API_V1_ROUTES = {
     "/api/v1/world-map/unit-types": {
         "allowed_params": set(), "module": "unit_archetypes", "subsystem": "portals",
         "description": "List built-in and custom World Map unit archetypes or register a custom unit type via POST."},
+    "/api/v1/graph/levels": {
+        "allowed_params": {"node_ids", "scope"}, "module": "graph_layers", "subsystem": "portals",
+        "description": "7-level Knowledge Graph breakdown (Project, Feature, Include/Dependency, Requirement, Test, Deployment, Contract) and selection stats."},
     "/api/v1/workspace/config": {
         "allowed_params": set(), "module": "workspace_layout", "subsystem": "portals",
         "description": "Central workspace row/panel configurator presets, panel metadata, and optional runtime integrations."},

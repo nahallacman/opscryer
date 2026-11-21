@@ -10,6 +10,14 @@ import json
 import math
 from typing import Any, Mapping
 
+from graph_layers import (
+    GRAPH_LEVELS,
+    GRAPH_LEVEL_IDS,
+    GRAPH_LEVEL_MAP,
+    build_graph_layers_js,
+    classify_node_graph_level,
+    classify_tactical_status,
+)
 from unit_archetypes import (
     BUILTIN_UNIT_TYPES,
     UNIT_ARCHETYPES_SCHEMA_VERSION,
@@ -18,7 +26,7 @@ from unit_archetypes import (
 )
 
 WORLD_MAP_SCHEMA_VERSION = "1.0-world-map-layout"
-WORLD_MAP_MODES = ("unit_type", "domain_squads", "cloud_3d")
+WORLD_MAP_MODES = ("unit_type", "domain_squads", "graph_layers", "cloud_3d")
 
 
 def _compute_level_indices(nodes: list[dict[str, Any]], edge_pairs: list[tuple[str, str]]) -> dict[str, int]:
@@ -326,6 +334,40 @@ def build_world_map_layout(
                     }
                 )
 
+        elif eff_mode == "graph_layers":
+            lvl_groups: dict[str, list[int]] = {lid: [] for lid in GRAPH_LEVEL_IDS}
+            for idx, n in enumerate(dedup_nodes):
+                gl = classify_node_graph_level(n)
+                lvl_groups.setdefault(gl, []).append(idx)
+            active_levels = [lid for lid in GRAPH_LEVEL_IDS if lvl_groups.get(lid)]
+            total_bands = max(1, len(active_levels))
+            ring_r = 340.0 + min(300.0, math.sqrt(len(dedup_nodes)) * 11.0)
+            for b_idx, lid in enumerate(active_levels):
+                members = lvl_groups[lid]
+                meta = GRAPH_LEVEL_MAP[lid]
+                angle = -math.pi * 0.5 + (2.0 * math.pi * b_idx) / total_bands
+                rad = max(125.0, 44.0 * math.sqrt(len(members)) + 36.0)
+                cx = round(math.cos(angle) * (ring_r if total_bands > 1 else 0.0), 2)
+                cy = round(math.sin(angle) * (ring_r if total_bands > 1 else 0.0), 2)
+                base_z = float(meta["z_elevation"])
+                lead_ut = node_unit_types[members[0]]
+                for local_idx, node_idx in enumerate(members):
+                    dx, dy = _pack_formation_offset(local_idx, len(members), "hex", 52.0)
+                    positions[node_idx] = (round(cx + dx, 2), round(cy + dy, 2), base_z)
+                territories.append(
+                    {
+                        "territory_id": f"terr-lvl-{lid}",
+                        "label": f"{meta['icon']} {meta['label']}",
+                        "graph_level": lid,
+                        "unit_type": lead_ut,
+                        "color": str(meta["color"]),
+                        "cx": cx,
+                        "cy": cy,
+                        "radius": round(rad, 1),
+                        "count": len(members),
+                    }
+                )
+
         else:
             # 3D orbital Fibonacci sphere organized into distinct Unit Type clusters.
             groups_3d: dict[str, list[int]] = {}
@@ -396,6 +438,8 @@ def build_world_map_layout(
                 "summary": str(n.get("summary") or ""),
                 "primary_url": str(n.get("primary_url") or ""),
                 "unit_type": node_unit_types[idx],
+                "graph_level": classify_node_graph_level(n),
+                "tactical_status": classify_tactical_status(n),
                 "level_index": levels.get(nid, 2),
                 "wx": wx,
                 "wy": wy,
@@ -650,7 +694,8 @@ def build_world_map_engine_js() -> str:
   }
 
   function buildClientWorldLayout(catalog, mode, unitTypes, nodeOverrides) {
-    const effMode = (mode === 'domain_squads' || mode === 'cloud_3d') ? mode : 'unit_type';
+    const effMode = (mode === 'domain_squads' || mode === 'graph_layers' || mode === 'cloud_3d') ? mode : 'unit_type';
+    const glApi = globalScope.OpsCryerGraphLayers || null;
     const effTypes = unitTypes && Object.keys(unitTypes).length ? cloneJson(unitTypes) : cloneJson(BUILTIN_UNIT_TYPES);
     const rawNodes = ((catalog && catalog.nodes) || []).filter(n => n && n.id);
     const idToIdx = new Map();
@@ -692,6 +737,8 @@ def build_world_map_engine_js() -> str:
       summary: String(n.summary || ''),
       primary_url: String(n.primary_url || ''),
       unit_type: nodeUnitTypes[i],
+      graph_level: glApi ? glApi.classifyNodeGraphLevel(n) : String(n.graph_level || 'feature'),
+      tactical_status: glApi ? glApi.classifyTacticalStatus(n) : (n.alert ? 'red' : 'green'),
       level_index: typeof n.level_index === 'number' ? n.level_index : (typeof n.zoom_level === 'number' ? n.zoom_level : 2),
       wx: 0, wy: 0, wz: 0,
       vital_pct: 95,
@@ -767,6 +814,48 @@ def build_world_map_engine_js() -> str:
           territory_id: 'terr-dom-' + dom, label: dom.replace(/_/g, ' '),
           unit_type: leadUt, color: (effTypes[leadUt] && effTypes[leadUt].color_primary) || '#38BDF8',
           cx: cx, cy: cy, radius: Math.max(125, 44 * Math.sqrt(mems.length) + 36), count: mems.length
+        });
+      });
+    } else if (effMode === 'graph_layers') {
+      const levelDefs = (glApi && glApi.GRAPH_LEVELS) ? glApi.GRAPH_LEVELS : [
+        {id: 'project', label: 'Project', icon: '📦', color: '#38BDF8', z_elevation: 120},
+        {id: 'feature', label: 'Feature', icon: '✨', color: '#A855F7', z_elevation: 98},
+        {id: 'dependency', label: 'Include / Dependency', icon: '🔗', color: '#F59E0B', z_elevation: 78},
+        {id: 'requirement', label: 'Requirement', icon: '📋', color: '#14B8A6', z_elevation: 60},
+        {id: 'test', label: 'Test', icon: '🧪', color: '#22C55E', z_elevation: 42},
+        {id: 'deployment', label: 'Deployment', icon: '🚀', color: '#06B6D4', z_elevation: 24},
+        {id: 'contract', label: 'Contract', icon: '📜', color: '#E879F9', z_elevation: 8}
+      ];
+      const byLvl = new Map();
+      levelDefs.forEach(ld => byLvl.set(ld.id, []));
+      outNodes.forEach((n, i) => {
+        const lid = byLvl.has(n.graph_level) ? n.graph_level : 'feature';
+        byLvl.get(lid).push(i);
+      });
+      const activeDefs = levelDefs.filter(ld => (byLvl.get(ld.id) || []).length > 0);
+      const baseRing = 340 + Math.min(300, Math.sqrt(outNodes.length) * 11);
+      activeDefs.forEach((ld, bIdx) => {
+        const mems = byLvl.get(ld.id);
+        const ang = -Math.PI * 0.5 + (2 * Math.PI * bIdx) / Math.max(1, activeDefs.length);
+        const r = activeDefs.length > 1 ? baseRing : 0;
+        const cx = Math.cos(ang) * r;
+        const cy = Math.sin(ang) * r;
+        const leadUt = outNodes[mems[0]].unit_type;
+        mems.forEach((ni, li) => {
+          const [dx, dy] = packFormation(li, mems.length, 'hex', 52);
+          outNodes[ni].wx = cx + dx;
+          outNodes[ni].wy = cy + dy;
+          outNodes[ni].wz = Number(ld.z_elevation || 40);
+        });
+        territories.push({
+          territory_id: 'terr-lvl-' + ld.id,
+          label: ld.icon + ' ' + ld.label,
+          graph_level: ld.id,
+          unit_type: leadUt,
+          color: ld.color || '#38BDF8',
+          cx: cx, cy: cy,
+          radius: Math.max(125, 44 * Math.sqrt(mems.length) + 36),
+          count: mems.length
         });
       });
     } else {
@@ -1067,6 +1156,8 @@ def build_world_map_engine_js() -> str:
       controlGroups: {1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: [], 8: [], 9: []},
       lastGroupTap: {num: 0, ts: 0},
       isolateSelected: false,
+      levelFilter: null,
+      statusFilter: null,
       altPeekHeld: false,
       overlays: {
         health_bar: true,
@@ -1408,6 +1499,22 @@ def build_world_map_engine_js() -> str:
         }
         groupTabsEl.replaceChildren(...btns);
       }
+      const levelStatsEl = getEl('levelStats');
+      if (levelStatsEl && globalScope.OpsCryerGraphLayers) {
+        const srcCatalog = (typeof cfg.getCurrentCatalog === 'function' && cfg.getCurrentCatalog()) || {nodes: state.nodes, edges: state.edges};
+        const analysis = globalScope.OpsCryerGraphLayers.analyzeSelectionLevels(srcCatalog, state.selectedIds);
+        const targetMap = state.selectedIds.length ? analysis.selection_breakdown : analysis.global_breakdown;
+        globalScope.OpsCryerGraphLayers.renderLevelStatChips(levelStatsEl, targetMap, state.levelFilter, (lvlId, nodeIds) => {
+          const valid = (nodeIds || []).filter(id => state.idToIndex.has(id));
+          if (valid.length) {
+            state.selectedIds = sortSelectionByUnitPriority(new Set(valid));
+            notifySelection();
+            centerOnIds(valid);
+          } else {
+            setLevelFilter(state.levelFilter === lvlId ? null : lvlId);
+          }
+        });
+      }
       if (portraitEl && typeof portraitEl.replaceChildren === 'function') {
         const chips = [];
         const showIds = state.selectedIds.slice(0, 24);
@@ -1590,7 +1697,8 @@ def build_world_map_engine_js() -> str:
         const isSel = Boolean(state.selectedMask[i]);
         const isHov = (i === state.hoveredIdx);
         const unitPx = clamp(42 * sc * (Number(spec.unit_scale) || 1), 7, 68);
-        const dimmed = state.isolateSelected && hasSelAny && !isSel && !isHov;
+        const filterDimmed = Boolean((state.levelFilter && node.graph_level !== state.levelFilter) || (state.statusFilter && node.tactical_status !== state.statusFilter));
+        const dimmed = (state.isolateSelected && hasSelAny && !isSel && !isHov) || filterDimmed;
 
         ctx.save();
         if (dimmed) ctx.globalAlpha = 0.22;
@@ -1811,12 +1919,23 @@ def build_world_map_engine_js() -> str:
     }
 
     function setMode(mode) {
-      state.layoutMode = (mode === 'domain_squads' || mode === 'cloud_3d') ? mode : 'unit_type';
+      state.layoutMode = (mode === 'domain_squads' || mode === 'graph_layers' || mode === 'cloud_3d') ? mode : 'unit_type';
       if (state.layoutMode === 'cloud_3d') setProjection('cloud_3d');
       if (typeof cfg.getCurrentCatalog === 'function') {
         const cat = cfg.getCurrentCatalog();
         if (cat) setCatalog(cat, false);
       }
+    }
+
+    function setLevelFilter(lvl) {
+      state.levelFilter = lvl ? String(lvl) : null;
+      renderSelectionHud();
+      state.dirtyRender = true;
+    }
+
+    function setStatusFilter(st) {
+      state.statusFilter = st ? String(st) : null;
+      state.dirtyRender = true;
     }
 
     function setProjection(proj) {
@@ -1980,6 +2099,8 @@ def build_world_map_engine_js() -> str:
       setCatalog: setCatalog,
       applyLayout: applyLayout,
       setMode: setMode,
+      setLevelFilter: setLevelFilter,
+      setStatusFilter: setStatusFilter,
       setProjection: setProjection,
       setOverlay: setOverlay,
       selectClick: selectClick,
@@ -2206,6 +2327,7 @@ def render_world_map_html(
         separators=(",", ":"),
     ).replace("</", "<\\/")
     safe_api_base = json.dumps(str(default_api_base or "")).replace("</", "<\\/")
+    graph_layers_js = build_graph_layers_js().replace("</", "<\\/")
     engine_js = build_world_map_engine_js().replace("</", "<\\/")
     from workspace_layout import (
         build_workspace_layout_css,
@@ -2355,6 +2477,10 @@ def render_world_map_html(
     }
     .wm-group-tab { font-size: 0.66rem; padding: 0.15rem 0.38rem; border-color: #334155; }
     .wm-group-tab.populated { border-color: var(--amber); color: var(--amber); }
+    .kg-level-stats-row { display: flex; flex-wrap: wrap; gap: 0.24rem; margin-bottom: 0.18rem; }
+    .kg-level-stat-pill { font-size: 0.62rem; padding: 0.12rem 0.36rem; border-radius: 999px; background: #0F172A; border: 1px solid #334155; color: var(--text); font-weight: 700; cursor: pointer; }
+    .kg-level-stat-pill.empty { opacity: 0.45; }
+    .kg-level-stat-pill.active { box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.18); }
     .wm-cmd-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.3rem; flex: 1; }
     .wm-layer-pill { font-size: 0.66rem; padding: 0.15rem 0.4rem; border-color: #475569; }
     dialog#wm-unit-forge-dialog {
@@ -2383,13 +2509,15 @@ __WORKSPACE_LAYOUT_CSS__
 <body>
   <header class="wm-topbar">
     <div class="wm-row">
-      <a class="wm-nav-link" href="/">← Layer Boxes View</a>
+      <a class="wm-nav-link" href="/?view=local_links">🔗 Local Links</a>
+      <a class="wm-nav-link" href="/?view=boxes">📦 Layer Boxes</a>
       <strong>🗺️ 2.5D Warcraft III / RTS Knowledge Graph World Map</strong>
       <span class="wm-badge" id="wm-fps-pill">⚡ 60 FPS</span>
     </div>
     <div class="wm-row">
       <select id="wm-layout-mode" aria-label="World Map Grouping">
         <option value="unit_type">Group: By Unit Type</option>
+        <option value="graph_layers">Group: 7-Level Stack (Project → Contract)</option>
         <option value="domain_squads">Group: Domain Squads</option>
         <option value="cloud_3d">Group: 3D Orbital Cloud</option>
       </select>
@@ -2434,9 +2562,10 @@ __WORKSPACE_LAYOUT_CSS__
     </section>
     <section class="wm-box" id="wm-squad-box">
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong style="font-size:0.68rem;color:var(--cyan);">SELECTED SQUAD / UNIT PORTRAITS</strong>
-        <span style="font-size:0.63rem;color:var(--muted);">[Tab] Cycle Subgroup • Ctrl+1..9 Group</span>
+        <strong style="font-size:0.68rem;color:var(--cyan);">SELECTED SQUAD • 7-LEVEL BREAKDOWN &amp; PORTRAITS</strong>
+        <span style="font-size:0.63rem;color:var(--muted);">[Tab] Subgroup • Ctrl+1..9 Group</span>
       </div>
+      <div id="wm-selection-level-stats" class="kg-level-stats-row" aria-label="Selected Units 7-Level Breakdown"></div>
       <div id="wm-group-grid"></div>
     </section>
     <section class="wm-box" id="wm-cmd-box">
@@ -2493,6 +2622,7 @@ __WORKSPACE_LAYOUT_CSS__
 __WORKSPACE_LAYOUT_DIALOG__
 
   <script>
+__GRAPH_LAYERS_JS__
 __ENGINE_JS__
 __WORKSPACE_LAYOUT_JS__
 (function() {
@@ -2505,6 +2635,7 @@ __WORKSPACE_LAYOUT_JS__
       canvas: 'wm-canvas',
       minimap: 'wm-minimap',
       groupGrid: 'wm-group-grid',
+      levelStats: 'wm-selection-level-stats',
       groupTabs: 'wm-control-group-tabs',
       statusLine: 'wm-status-line',
       fpsPill: 'wm-fps-pill'
@@ -2586,7 +2717,8 @@ __WORKSPACE_LAYOUT_JS__
 </html>
 """
     rendered = (
-        html.replace("__ENGINE_JS__", engine_js)
+        html.replace("__GRAPH_LAYERS_JS__", graph_layers_js)
+        .replace("__ENGINE_JS__", engine_js)
         .replace("__WORKSPACE_LAYOUT_CSS__", layout_css)
         .replace("__WORKSPACE_LAYOUT_DIALOG__", layout_dialog_html)
         .replace("__WORKSPACE_LAYOUT_JS__", layout_js)

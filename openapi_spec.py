@@ -79,6 +79,7 @@ _ROUTES = {
     "flight-recorder/replay": ("Deterministically verify and replay a Flight Recorder incident capsule at 1x-100x speed", ()),
     "world-map/layout": ("Deterministic 2.5D/3D World Map layout with unit-type clustering", ("scope", "mode", "nodes")),
     "world-map/unit-types": ("List or register dynamic World Map unit types and sanitized icons", ()),
+    "graph/levels": ("7-level Knowledge Graph breakdown and selection-scoped stats", ("node_ids", "scope")),
     "workspace/config": ("Central workspace panel/row configurator presets and runtime integrations", ()),
     "swarm/c2-summary": ("Optional headless Swarm C2 DDR4 RAMCache and issue broker summary", ()),
 }
@@ -138,8 +139,10 @@ _PARAMETERS = {
                "Filter ITSM tickets by lifecycle status; omit to return all tickets."),
     "capsule_id": ({"type": "string"},
                    "Filter or inspect a specific Flight Recorder incident capsule ID; omit to list all capsules."),
-    "mode": ({"type": "string", "enum": ["unit_type", "domain_squads", "cloud_3d"], "default": "unit_type"},
+    "mode": ({"type": "string", "enum": ["unit_type", "domain_squads", "graph_layers", "cloud_3d"], "default": "unit_type"},
              "World Map clustering layout mode."),
+    "node_ids": ({"type": "string"},
+                 "Optional comma-separated node IDs to compute selection-scoped 7-level breakdown stats."),
 }
 
 _ROUTE_METHODS: dict[str, str] = {
