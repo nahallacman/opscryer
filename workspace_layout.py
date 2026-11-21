@@ -96,6 +96,12 @@ LAYOUT_PANELS: tuple[dict[str, str], ...] = (
         "group": "integrations",
         "description": "Optional backend-connected Swarm DDR4 RAMCache, issue broker, and launchpad dock.",
     },
+    {
+        "id": "dataset_sidebar",
+        "label": "Dataset Tree & Self-Dogfood Sidebar",
+        "group": "integrations",
+        "description": "Collapsible hierarchical tri-state checklist toggling active datasets, repos (opscryer/brain/meshworks), 7 levels, and leaves.",
+    },
 )
 
 PANEL_IDS: frozenset[str] = frozenset(panel["id"] for panel in LAYOUT_PANELS)
@@ -120,6 +126,7 @@ LAYOUT_PRESETS: dict[str, dict[str, Any]] = {
             "command_card": True,
             "world_map_hud": True,
             "swarm_c2": False,
+            "dataset_sidebar": False,
         },
     },
     "iframe": {
@@ -141,6 +148,7 @@ LAYOUT_PRESETS: dict[str, dict[str, Any]] = {
             "command_card": False,
             "world_map_hud": True,
             "swarm_c2": False,
+            "dataset_sidebar": False,
         },
     },
     "minimal": {
@@ -162,6 +170,7 @@ LAYOUT_PRESETS: dict[str, dict[str, Any]] = {
             "command_card": False,
             "world_map_hud": False,
             "swarm_c2": False,
+            "dataset_sidebar": False,
         },
     },
     "triage": {
@@ -183,6 +192,7 @@ LAYOUT_PRESETS: dict[str, dict[str, Any]] = {
             "command_card": False,
             "world_map_hud": False,
             "swarm_c2": False,
+            "dataset_sidebar": False,
         },
     },
 }
@@ -222,6 +232,7 @@ def build_workspace_config_payload(
     brain_api_enabled: bool = False,
     swarm_c2_enabled: bool = False,
     telemetry_api_enabled: bool = False,
+    dogfood_dataset_default: bool = False,
     nav_links: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Return workspace layout panels, presets, and active runtime integration flags."""
@@ -235,6 +246,7 @@ def build_workspace_config_payload(
             "brain_api_enabled": bool(brain_api_enabled),
             "swarm_c2_enabled": bool(swarm_c2_enabled),
             "telemetry_api_enabled": bool(telemetry_api_enabled),
+            "dogfood_dataset_default": bool(dogfood_dataset_default),
             "nav_links": list(nav_links) if nav_links is not None else sanitize_nav_links_env(),
         },
     }
@@ -265,6 +277,8 @@ def build_workspace_layout_css() -> str:
     body[data-panel-world-map-hud="off"] .wm-hud-strip { display: none !important; }
     body[data-panel-swarm-c2="off"] #opscryer-swarm-c2-panel { display: none !important; }
     body[data-panel-swarm-c2="on"] #opscryer-swarm-c2-panel { display: flex; }
+    body[data-panel-dataset-sidebar="off"] #dataset-tree-sidebar { display: none !important; }
+    body[data-panel-dataset-sidebar="on"] #dataset-tree-sidebar { display: flex; }
 
     #opscryer-swarm-c2-panel {
       display: none;

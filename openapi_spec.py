@@ -80,6 +80,8 @@ _ROUTES = {
     "world-map/layout": ("Deterministic 2.5D/3D World Map layout with unit-type clustering", ("scope", "mode", "nodes")),
     "world-map/unit-types": ("List or register dynamic World Map unit types and sanitized icons", ()),
     "graph/levels": ("7-level Knowledge Graph breakdown and selection-scoped stats", ("node_ids", "scope")),
+    "datasets/dogfood": ("Configurable 3-tool self-dogfood dataset (opscryer, brain, meshworks) with optional self-eval", ("eval",)),
+    "datasets/tree": ("Normalized dataset tree hierarchy with DFS pre-order intervals and initial inclusion mask", ("include_dogfood", "scope")),
     "workspace/config": ("Central workspace panel/row configurator presets and runtime integrations", ()),
     "swarm/c2-summary": ("Optional headless Swarm C2 DDR4 RAMCache and issue broker summary", ()),
 }
@@ -143,6 +145,10 @@ _PARAMETERS = {
              "World Map clustering layout mode."),
     "node_ids": ({"type": "string"},
                  "Optional comma-separated node IDs to compute selection-scoped 7-level breakdown stats."),
+    "eval": ({"type": "string", "enum": ["0", "1"], "default": "0"},
+             "Use 1 to include self-understanding verification checks with explicit positive pass counts."),
+    "include_dogfood": ({"type": "string", "enum": ["0", "1"], "default": "0"},
+                        "Use 1 to include the 3-tool self-dogfood dataset (opscryer + brain + meshworks) in the normalized tree."),
 }
 
 _ROUTE_METHODS: dict[str, str] = {
