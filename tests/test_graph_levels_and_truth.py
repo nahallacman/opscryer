@@ -55,24 +55,55 @@ class GraphLevelsPythonTests(unittest.TestCase):
                 {"id": "feat-1", "label": "Feature 1", "kind": "feature", "drilldown_children": ["req-1", "test-1"]},
                 {"id": "dep-1", "label": "Dep Lib", "kind": "dependency", "drilldown_children": []},
                 {"id": "req-1", "label": "REQ-1", "kind": "requirement", "drilldown_children": []},
-                {"id": "test-1", "label": "test_feat_1.py", "kind": "test_suite", "drilldown_children": []},
+                {"id": "test-1", "label": "test_feat_1.py", "kind": "test_suite", "drilldown_children": [], "test_results": {"passed": 12, "failed": 0, "errors": 0}},
+                {"id": "test-unrun", "label": "test_unrun.py", "kind": "test_suite", "drilldown_children": []},
                 {"id": "deploy-1", "label": "deploy/prod", "kind": "kubernetes_deployment", "drilldown_children": [], "status": "degraded"},
                 {"id": "contract-1", "label": "OpenAPI Contract", "kind": "contract", "drilldown_children": [], "mls_redacted": True},
             ],
             "edges": [
                 {"source": "feat-1", "target": "deploy-1", "relation": "deployed_by"},
+                {"source": "feat-1", "target": "test-unrun", "relation": "verified_by"},
                 {"source": "proj-a", "target": "contract-1", "relation": "exposes_contract"},
             ],
         }
         # Selecting proj-a + feat-1 as an RTS squad surfaces all 7 levels in direct + 1-hop neighborhood
         res = graph_layers.analyze_selection_graph_levels(catalog, selected_ids=["proj-a", "feat-1"])
-        self.assertEqual(res["total_nodes"], 7)
+        self.assertEqual(res["total_nodes"], 8)
         self.assertEqual(res["selected_ids"], ["proj-a", "feat-1"])
         for lid in graph_layers.GRAPH_LEVEL_IDS:
-            self.assertEqual(res["selection_breakdown"][lid]["count"], 1, msg=f"Expected 1 in {lid}")
+            expected_count = 2 if lid == "test" else 1
+            self.assertEqual(res["selection_breakdown"][lid]["count"], expected_count, msg=f"Expected {expected_count} in {lid}")
+        # Critical invariant: 0 errors with 0 executed tests MUST map to UNVERIFIED_NOT_RUN (blue), never green!
+        tv = res["selection_breakdown"]["test"]["test_verification"]
+        self.assertEqual(tv["suites_verified_pass"], 1)
+        self.assertEqual(tv["suites_unverified_not_run"], 1)
+        self.assertEqual(tv["suites_failed"], 0)
+        self.assertEqual(tv["tests_passed"], 12)
+        self.assertEqual(tv["tests_executed"], 12)
+        self.assertEqual(res["tactical_status_counts"]["blue"], 1)
         self.assertEqual(res["tactical_status_counts"]["orange"], 1)
         self.assertEqual(res["tactical_status_counts"]["purple"], 1)
         self.assertEqual(res["tactical_status_counts"]["green"], 5)
+
+    def test_golden_path_gates_record_positive_pass_counts_distinguishing_unrun_from_passed(self) -> None:
+        import golden_path_gates
+
+        report = golden_path_gates.run_six_gate_prepush_audit(_PKG_DIR)
+        self.assertTrue(report["passed"])
+        self.assertIn("summary", report)
+        self.assertEqual(report["summary"]["gates_verified_pass"], 6)
+        self.assertGreater(report["summary"]["total_items_checked"], 50)
+        self.assertEqual(report["summary"]["total_items_passed"], report["summary"]["total_items_checked"])
+        for name, gate in report["gates"].items():
+            with self.subTest(gate=name):
+                self.assertEqual(gate["status"], "verified_pass")
+                self.assertGreater(gate["checked"], 0)
+                self.assertEqual(gate["passed_count"], gate["checked"])
+
+        cli_rep = golden_path_gates.verify_public_cli_entrypoints(_PKG_DIR)
+        self.assertEqual(cli_rep["checked_count"], 7)
+        self.assertEqual(cli_rep["passed_count"], 7)
+        self.assertEqual(cli_rep["failed_count"], 0)
 
     def test_harvest_workspace_truth_graph_covers_all_seven_levels_without_fakes(self) -> None:
         catalog = graph_layers.harvest_workspace_truth_graph(_PKG_DIR, project_name="opscryer")

@@ -229,10 +229,52 @@ def classify_node_graph_level(node: Mapping[str, Any]) -> str:
     return "feature"
 
 
-def classify_tactical_status(node: Mapping[str, Any]) -> str:
-    """Classify real node operational status into the 6-color tactical HUD palette (zero fabrication)."""
+def summarize_test_verification(node: Mapping[str, Any]) -> dict[str, Any]:
+    """Return explicit pass/fail/error/executed counts so 0 errors with 0 run is never conflated with passing."""
     if not isinstance(node, Mapping):
-        return "green"
+        return {"passed": 0, "failed": 0, "errors": 0, "skipped": 0, "executed": 0, "verification_state": "UNVERIFIED_NOT_RUN"}
+
+    raw_tr = node.get("test_results") if isinstance(node.get("test_results"), Mapping) else {}
+    def _nonneg_int(val: Any) -> int:
+        if isinstance(val, bool):
+            return 0
+        try:
+            n = int(val)
+            return n if n >= 0 else 0
+        except (TypeError, ValueError):
+            return 0
+
+    passed = _nonneg_int(raw_tr.get("passed", node.get("tests_passed", 0)))
+    failed = _nonneg_int(raw_tr.get("failed", node.get("tests_failed", 0)))
+    errors = _nonneg_int(raw_tr.get("errors", node.get("tests_errors", 0)))
+    skipped = _nonneg_int(raw_tr.get("skipped", node.get("tests_skipped", 0)))
+    executed = passed + failed + errors
+
+    if failed > 0 or errors > 0:
+        state = "FAILED"
+    elif executed > 0 and passed > 0:
+        state = "VERIFIED_PASS"
+    else:
+        state = "UNVERIFIED_NOT_RUN"
+
+    return {
+        "passed": passed,
+        "failed": failed,
+        "errors": errors,
+        "skipped": skipped,
+        "executed": executed,
+        "verification_state": state,
+    }
+
+
+def classify_tactical_status(node: Mapping[str, Any]) -> str:
+    """Classify real node operational status into the 6-color tactical HUD palette (zero fabrication).
+
+    Test nodes with 0 executed tests (even when failed=0 and errors=0) map to 'blue'
+    (Pending / Unverified), never 'green', unless explicit positive pass evidence exists.
+    """
+    if not isinstance(node, Mapping):
+        return "blue"
 
     # Purple: MLS-redacted, opaqued, or restricted classification rank
     if (
@@ -251,6 +293,22 @@ def classify_tactical_status(node: Mapping[str, Any]) -> str:
         if isinstance(bh, Mapping):
             bh_state = str(bh.get("state") or "").strip().lower()
 
+    # Enforce explicit positive pass evidence on test nodes or nodes carrying test_results
+    has_test_results = isinstance(node.get("test_results"), Mapping) or any(
+        k in node for k in ("tests_passed", "tests_failed", "tests_errors")
+    )
+    if has_test_results or classify_node_graph_level(node) == "test":
+        tv = summarize_test_verification(node)
+        if tv["verification_state"] == "FAILED":
+            return "red"
+        if tv["verification_state"] == "VERIFIED_PASS":
+            return "green"
+        if severity in {"critical", "error", "failed", "down"}:
+            return "red"
+        if severity in {"degraded", "novel", "anomaly", "high"}:
+            return "orange"
+        return "blue"
+
     # Red: critical / failed / error / alert
     if (
         node.get("alert") is True
@@ -263,8 +321,8 @@ def classify_tactical_status(node: Mapping[str, Any]) -> str:
     if severity in {"degraded", "novel", "anomaly", "high"} or bh_state in {"degraded"}:
         return "orange"
 
-    # Blue: pending / stalled / progressing / offline / unavailable
-    if severity in {"pending", "stalled", "progressing", "offline", "unavailable", "unknown", "cached"}:
+    # Blue: pending / stalled / progressing / offline / unavailable / unverified
+    if severity in {"pending", "stalled", "progressing", "offline", "unavailable", "unknown", "cached", "unverified", "not_run"}:
         return "blue"
 
     # Yellow: warning / watch / high CPU threshold
@@ -352,6 +410,35 @@ def analyze_selection_graph_levels(
             if nb not in direct_set:
                 linked_set.add(nb)
 
+    def _aggregate_test_verification(ids: Sequence[str]) -> dict[str, int]:
+        suites_pass = suites_fail = suites_unrun = 0
+        tests_passed = tests_failed = tests_errors = tests_executed = 0
+        for nid in ids:
+            n = by_id.get(nid)
+            if not n:
+                continue
+            tv = summarize_test_verification(n)
+            tests_passed += tv["passed"]
+            tests_failed += tv["failed"]
+            tests_errors += tv["errors"]
+            tests_executed += tv["executed"]
+            if tv["verification_state"] == "VERIFIED_PASS":
+                suites_pass += 1
+            elif tv["verification_state"] == "FAILED":
+                suites_fail += 1
+            else:
+                suites_unrun += 1
+        return {
+            "suites_total": len(ids),
+            "suites_verified_pass": suites_pass,
+            "suites_failed": suites_fail,
+            "suites_unverified_not_run": suites_unrun,
+            "tests_passed": tests_passed,
+            "tests_failed": tests_failed,
+            "tests_errors": tests_errors,
+            "tests_executed": tests_executed,
+        }
+
     scope_ids = list(dict.fromkeys([*eff_selected, *sorted(linked_set)]))
     selection_breakdown: dict[str, dict[str, Any]] = {}
     for lvl_meta in GRAPH_LEVELS:
@@ -359,7 +446,7 @@ def analyze_selection_graph_levels(
         direct_in_lvl = [nid for nid in eff_selected if node_levels.get(nid) == lid]
         linked_in_lvl = [nid for nid in sorted(linked_set) if node_levels.get(nid) == lid]
         all_in_lvl = [*direct_in_lvl, *linked_in_lvl]
-        selection_breakdown[lid] = {
+        entry: dict[str, Any] = {
             "level": lid,
             "label": lvl_meta["label"],
             "short_label": lvl_meta["short_label"],
@@ -370,12 +457,15 @@ def analyze_selection_graph_levels(
             "linked_count": len(linked_in_lvl),
             "node_ids": all_in_lvl,
         }
+        if lid == "test":
+            entry["test_verification"] = _aggregate_test_verification(all_in_lvl)
+        selection_breakdown[lid] = entry
 
     global_breakdown: dict[str, dict[str, Any]] = {}
     for lvl_meta in GRAPH_LEVELS:
         lid = lvl_meta["id"]
         ids = global_buckets[lid]
-        global_breakdown[lid] = {
+        g_entry: dict[str, Any] = {
             "level": lid,
             "label": lvl_meta["label"],
             "short_label": lvl_meta["short_label"],
@@ -384,6 +474,9 @@ def analyze_selection_graph_levels(
             "count": len(ids),
             "node_ids": ids,
         }
+        if lid == "test":
+            g_entry["test_verification"] = _aggregate_test_verification(ids)
+        global_breakdown[lid] = g_entry
 
     return {
         "schema_version": GRAPH_LAYERS_SCHEMA_VERSION,
@@ -394,6 +487,7 @@ def analyze_selection_graph_levels(
         "scope_node_count": len(scope_ids),
         "global_breakdown": global_breakdown,
         "selection_breakdown": selection_breakdown,
+        "test_verification": selection_breakdown["test"]["test_verification"] if eff_selected else global_breakdown["test"]["test_verification"],
         "tactical_status_counts": tactical_counts,
         "node_levels": node_levels,
     }
@@ -530,10 +624,18 @@ def harvest_workspace_truth_graph(
                     "domain": "verification",
                     "section": "section_test",
                     "level_index": 2,
-                    "summary": f"Automated verification suite located at {rel}.",
+                    "summary": f"Automated verification suite located at {rel} (static file discovery; not yet executed).",
                     "primary_url": f"/tests/{name}",
                     "source_path": rel,
-                    "status": "nominal",
+                    "status": "unverified",
+                    "test_results": {
+                        "passed": 0,
+                        "failed": 0,
+                        "errors": 0,
+                        "skipped": 0,
+                        "executed": 0,
+                        "verification_state": "UNVERIFIED_NOT_RUN",
+                    },
                 }
             )
             add_edge(root_id, tid, "verified_by")
@@ -840,14 +942,38 @@ def build_graph_layers_js() -> str:
     return 'feature';
   }
 
+  function summarizeTestVerification(node) {
+    if (!node || typeof node !== 'object') return {passed: 0, failed: 0, errors: 0, skipped: 0, executed: 0, verification_state: 'UNVERIFIED_NOT_RUN'};
+    const tr = (node.test_results && typeof node.test_results === 'object') ? node.test_results : {};
+    const toInt = v => (typeof v === 'number' && isFinite(v) && v >= 0) ? Math.floor(v) : 0;
+    const passed = toInt(tr.passed !== undefined ? tr.passed : node.tests_passed);
+    const failed = toInt(tr.failed !== undefined ? tr.failed : node.tests_failed);
+    const errors = toInt(tr.errors !== undefined ? tr.errors : node.tests_errors);
+    const skipped = toInt(tr.skipped !== undefined ? tr.skipped : node.tests_skipped);
+    const executed = passed + failed + errors;
+    let state = 'UNVERIFIED_NOT_RUN';
+    if (failed > 0 || errors > 0) state = 'FAILED';
+    else if (executed > 0 && passed > 0) state = 'VERIFIED_PASS';
+    return {passed: passed, failed: failed, errors: errors, skipped: skipped, executed: executed, verification_state: state};
+  }
+
   function classifyTacticalStatus(node) {
-    if (!node || typeof node !== 'object') return 'green';
+    if (!node || typeof node !== 'object') return 'blue';
     if (node.mls_redacted || node.opaqued || node.locked || (typeof node.classification_rank === 'number' && node.classification_rank >= 20)) return 'purple';
     const sev = String(node.severity || node.status || '').trim().toLowerCase();
     const bh = node.rts_ai_unit_telemetry && node.rts_ai_unit_telemetry.behavioral_health ? String(node.rts_ai_unit_telemetry.behavioral_health.state || '').trim().toLowerCase() : '';
+    const hasTr = Boolean((node.test_results && typeof node.test_results === 'object') || node.tests_passed !== undefined || node.tests_failed !== undefined || node.tests_errors !== undefined);
+    if (hasTr || classifyNodeGraphLevel(node) === 'test') {
+      const tv = summarizeTestVerification(node);
+      if (tv.verification_state === 'FAILED') return 'red';
+      if (tv.verification_state === 'VERIFIED_PASS') return 'green';
+      if (sev === 'critical' || sev === 'error' || sev === 'failed' || sev === 'down') return 'red';
+      if (sev === 'degraded' || sev === 'novel' || sev === 'anomaly' || sev === 'high') return 'orange';
+      return 'blue';
+    }
     if (node.alert === true || sev === 'critical' || sev === 'error' || sev === 'failed' || sev === 'down' || sev === 'crashloopbackoff' || sev === 'unhealthy' || bh === 'critical' || bh === 'alert' || bh === 'failed') return 'red';
     if (sev === 'degraded' || sev === 'novel' || sev === 'anomaly' || sev === 'high' || bh === 'degraded') return 'orange';
-    if (sev === 'pending' || sev === 'stalled' || sev === 'progressing' || sev === 'offline' || sev === 'unavailable' || sev === 'unknown' || sev === 'cached') return 'blue';
+    if (sev === 'pending' || sev === 'stalled' || sev === 'progressing' || sev === 'offline' || sev === 'unavailable' || sev === 'unknown' || sev === 'cached' || sev === 'unverified' || sev === 'not_run') return 'blue';
     const m = node.metrics;
     const cpu = m && typeof (m.cpu_pct !== undefined ? m.cpu_pct : m.cpu_percent) === 'number' ? Number(m.cpu_pct !== undefined ? m.cpu_pct : m.cpu_percent) : null;
     if (sev === 'warn' || sev === 'warning' || sev === 'medium' || (cpu !== null && cpu >= 70)) return 'yellow';
@@ -916,15 +1042,34 @@ def build_graph_layers_js() -> str:
       (inbound.get(sid) || []).forEach(nb => { if (!directSet.has(nb)) linkedSet.add(nb); });
     });
 
+    const aggTests = ids => {
+      let sp = 0, sf = 0, su = 0, tp = 0, tf = 0, te = 0, tx = 0;
+      (ids || []).forEach(id => {
+        const n = byId.get(id);
+        if (!n) return;
+        const tv = summarizeTestVerification(n);
+        tp += tv.passed; tf += tv.failed; te += tv.errors; tx += tv.executed;
+        if (tv.verification_state === 'VERIFIED_PASS') sp++;
+        else if (tv.verification_state === 'FAILED') sf++;
+        else su++;
+      });
+      return {suites_total: (ids || []).length, suites_verified_pass: sp, suites_failed: sf, suites_unverified_not_run: su, tests_passed: tp, tests_failed: tf, tests_errors: te, tests_executed: tx};
+    };
+
     const sortedLinked = Array.from(linkedSet).sort();
     const globalBreakdown = {};
     const selectionBreakdown = {};
     GRAPH_LEVELS.forEach(meta => {
       const lid = meta.id;
-      globalBreakdown[lid] = {level: lid, label: meta.label, short_label: meta.short_label, icon: meta.icon, color: meta.color, count: globalBuckets[lid].length, node_ids: globalBuckets[lid].slice()};
+      const gEntry = {level: lid, label: meta.label, short_label: meta.short_label, icon: meta.icon, color: meta.color, count: globalBuckets[lid].length, node_ids: globalBuckets[lid].slice()};
+      if (lid === 'test') gEntry.test_verification = aggTests(globalBuckets[lid]);
+      globalBreakdown[lid] = gEntry;
       const dIds = effSel.filter(id => nodeLevels[id] === lid);
       const lIds = sortedLinked.filter(id => nodeLevels[id] === lid);
-      selectionBreakdown[lid] = {level: lid, label: meta.label, short_label: meta.short_label, icon: meta.icon, color: meta.color, count: dIds.length + lIds.length, direct_count: dIds.length, linked_count: lIds.length, node_ids: dIds.concat(lIds)};
+      const allIds = dIds.concat(lIds);
+      const sEntry = {level: lid, label: meta.label, short_label: meta.short_label, icon: meta.icon, color: meta.color, count: allIds.length, direct_count: dIds.length, linked_count: lIds.length, node_ids: allIds};
+      if (lid === 'test') sEntry.test_verification = aggTests(allIds);
+      selectionBreakdown[lid] = sEntry;
     });
 
     return {
@@ -933,6 +1078,7 @@ def build_graph_layers_js() -> str:
       linked_neighbor_count: sortedLinked.length,
       global_breakdown: globalBreakdown,
       selection_breakdown: selectionBreakdown,
+      test_verification: effSel.length ? selectionBreakdown.test.test_verification : globalBreakdown.test.test_verification,
       tactical_status_counts: tacticalCounts,
       node_levels: nodeLevels
     };
@@ -947,11 +1093,21 @@ def build_graph_layers_js() -> str:
       btn.type = 'button';
       btn.className = 'kg-level-stat-pill' + (activeLevel === meta.id ? ' active' : '') + (entry.count === 0 ? ' empty' : '');
       btn.style.borderColor = entry.count > 0 ? meta.color : '#334155';
+      let extra = '';
+      if (meta.id === 'test' && entry.count > 0 && entry.test_verification) {
+        const tv = entry.test_verification;
+        if (tv.tests_executed > 0) {
+          extra = ' (✓' + tv.tests_passed + (tv.tests_failed + tv.tests_errors > 0 ? (' ✗' + (tv.tests_failed + tv.tests_errors)) : '') + (tv.suites_unverified_not_run > 0 ? (' ?' + tv.suites_unverified_not_run + ' unrun') : '') + ')';
+        } else {
+          extra = ' (0 run)';
+          btn.style.borderColor = '#38BDF8';
+        }
+      }
       if (btn.setAttribute) {
         btn.setAttribute('data-graph-level', meta.id);
-        btn.setAttribute('title', meta.label + ': ' + entry.count + ' linked/selected item(s)');
+        btn.setAttribute('title', meta.label + ': ' + entry.count + ' linked/selected item(s)' + extra);
       }
-      btn.textContent = meta.icon + ' ' + meta.short_label + ': ' + String(entry.count);
+      btn.textContent = meta.icon + ' ' + meta.short_label + ': ' + String(entry.count) + extra;
       btn.addEventListener('click', () => {
         if (typeof onLevelClick === 'function') onLevelClick(meta.id, entry.node_ids || []);
       });
@@ -965,6 +1121,7 @@ def build_graph_layers_js() -> str:
     LEVEL_MAP: LEVEL_MAP,
     TACTICAL_STATUSES: TACTICAL_STATUSES,
     classifyNodeGraphLevel: classifyNodeGraphLevel,
+    summarizeTestVerification: summarizeTestVerification,
     classifyTacticalStatus: classifyTacticalStatus,
     analyzeSelectionLevels: analyzeSelectionLevels,
     renderLevelStatChips: renderLevelStatChips
