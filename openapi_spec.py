@@ -77,6 +77,8 @@ _ROUTES = {
     "flight-recorder/capsules": ("List pre-seeded and exported SHA3-256 hash-chained, WOTS+ signed Flight Recorder incident capsules", ("capsule_id",)),
     "flight-recorder/export": ("Export an OPSEC-scrubbed, SHA3-256 hash-chained, WOTS+ PQC-signed JSONL incident capsule", ()),
     "flight-recorder/replay": ("Deterministically verify and replay a Flight Recorder incident capsule at 1x-100x speed", ()),
+    "world-map/layout": ("Deterministic 2.5D/3D World Map layout with unit-type clustering", ("scope", "mode", "nodes")),
+    "world-map/unit-types": ("List or register dynamic World Map unit types and sanitized icons", ()),
 }
 
 _PARAMETERS = {
@@ -134,6 +136,8 @@ _PARAMETERS = {
                "Filter ITSM tickets by lifecycle status; omit to return all tickets."),
     "capsule_id": ({"type": "string"},
                    "Filter or inspect a specific Flight Recorder incident capsule ID; omit to list all capsules."),
+    "mode": ({"type": "string", "enum": ["unit_type", "domain_squads", "cloud_3d"], "default": "unit_type"},
+             "World Map clustering layout mode."),
 }
 
 _ROUTE_METHODS: dict[str, str] = {
@@ -153,6 +157,7 @@ _ROUTE_METHODS: dict[str, str] = {
     "itsm/chatops-callback": "post",
     "flight-recorder/export": "post",
     "flight-recorder/replay": "post",
+    "world-map/unit-types": "post",
 }
 
 
@@ -406,6 +411,7 @@ def build_openapi_v3_spec() -> dict:
             "itsm/chatops-callback",
             "flight-recorder/export",
             "flight-recorder/replay",
+            "world-map/unit-types",
         }:
             paths["/api/v1/" + route]["post"] = {
                 "operationId": "post_" + route.replace("/", "_").replace("-", "_").replace(".", "_"),

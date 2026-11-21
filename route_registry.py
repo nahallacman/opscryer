@@ -68,6 +68,7 @@ HTML_PORTAL_ROUTES = (
     {"path": "/jev-eval", "title": "Jev Calibration Benchmark", "subsystem": "portals", "module": "jev_calibration_eval"},
     {"path": "/docs", "title": "API Documentation", "subsystem": "portals", "module": "openapi_spec"},
     {"path": "/tactical-deck", "title": "Tactical Security & Federation Deck", "subsystem": "portals", "module": "tactical_security_deck"},
+    {"path": "/world-map", "title": "2.5D RTS Knowledge Graph World Map", "subsystem": "portals", "module": "world_map_engine"},
 )
 
 
@@ -267,6 +268,12 @@ API_V1_ROUTES = {
     "/api/v1/flight-recorder/replay": {
         "allowed_params": set(), "module": "flight_recorder", "subsystem": "security",
         "description": "Deterministically verify and replay a Flight Recorder incident capsule at 1x-100x speed."},
+    "/api/v1/world-map/layout": {
+        "allowed_params": {"scope", "mode", "nodes"}, "module": "world_map_engine", "subsystem": "portals",
+        "description": "Deterministic 2.5D/3D World Map coordinates, territories, edges, and unit types."},
+    "/api/v1/world-map/unit-types": {
+        "allowed_params": set(), "module": "unit_archetypes", "subsystem": "portals",
+        "description": "List built-in and custom World Map unit archetypes or register a custom unit type via POST."},
 }
 
 

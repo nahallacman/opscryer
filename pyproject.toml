@@ -91,6 +91,8 @@ py-modules = [
     "test_runner_fast",
     "ticket_chat_portal",
     "ui_theme",
+    "unit_archetypes",
     "webhook_notifier",
+    "world_map_engine",
     "yaml_shim",
 ]
