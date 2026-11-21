@@ -669,15 +669,73 @@ def build_standalone_mock_dataset() -> dict[str, Any]:
 get_standalone_mock_dataset = build_standalone_mock_dataset
 
 
+MAX_BRAIN_PROXY_RESPONSE_BYTES = 4 * 1024 * 1024
+MAX_BRAIN_PROXY_ERROR_BYTES = 65536
+_BLOCKED_BRAIN_HOSTS = frozenset(
+    {"metadata.google.internal", "metadata.goog", "metadata", "instance-data"}
+)
+_AWS_IMDS_V6 = ipaddress.ip_address("fd00:ec2::254")
+
+
+class _BrainProxyRedirectError(Exception):
+    """Raised when an upstream Brain API proxy request attempts to redirect."""
+
+
+class _NoRedirectBrainHandler(urllib.request.HTTPRedirectHandler):
+    """Fail closed on HTTP redirects returned by upstream Brain API or service probes."""
+
+    def redirect_request(
+        self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
+    ) -> Any:
+        raise _BrainProxyRedirectError(f"Upstream redirect ({code}) blocked")
+
+
+def _build_brain_no_redirect_opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(_NoRedirectBrainHandler())
+
+
+def _is_blocked_brain_ip(host_only: str) -> bool:
+    """Return True for link-local, IMDS (v4/v6), multicast, or unspecified IP literals."""
+    try:
+        addr = ipaddress.ip_address(host_only)
+    except ValueError:
+        return False
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        addr = mapped
+    return bool(
+        addr.is_link_local
+        or addr.is_unspecified
+        or addr.is_multicast
+        or addr == _AWS_IMDS_V6
+    )
+
+
 def _get_brain_api_url() -> str:
-    """Dynamically read and validate OPSCRYER_BRAIN_API_URL allowing http or https."""
+    """Dynamically read and validate OPSCRYER_BRAIN_API_URL against SSRF/IMDS/credential smuggling."""
     raw = os.environ.get("OPSCRYER_BRAIN_API_URL", "").strip().rstrip("/")
-    if not raw:
+    if not raw or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw):
         return ""
-    parsed = urlsplit(raw)
-    if parsed.scheme.lower() in {"http", "https"} and parsed.netloc:
-        return raw
-    return ""
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return ""
+    if (
+        parsed.scheme.lower() not in {"http", "https"}
+        or not parsed.netloc
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        return ""
+    host_only = (parsed.hostname or "").strip().lower().strip("[]").split("%", 1)[0]
+    if not host_only or host_only in _BLOCKED_BRAIN_HOSTS or _is_blocked_brain_ip(host_only):
+        return ""
+    if not _is_permitted_gateway_host(parsed.netloc):
+        return ""
+    return raw
 
 
 def _get_brain_proxy_timeout() -> float:
@@ -686,6 +744,65 @@ def _get_brain_proxy_timeout() -> float:
         return max(1.0, min(float(os.environ.get("OPSCRYER_BRAIN_TIMEOUT", "15.0") or 15.0), 60.0))
     except Exception:
         return 15.0
+
+
+def _proxy_brain_json_request(
+    brain_url: str,
+    path_and_query: str,
+    *,
+    method: str = "GET",
+    body_bytes: bytes | None = None,
+    timeout_s: float | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Forward a bounded no-redirect JSON request to Central Brain with optional Bearer auth."""
+    if not brain_url:
+        return 503, {"error": "OPSCRYER_BRAIN_API_URL not configured"}
+    headers: dict[str, str] = {"User-Agent": "OpsCryer-Browser/2.0"}
+    if body_bytes is not None:
+        headers["Content-Type"] = "application/json"
+    token = os.environ.get("OPSCRYER_BRAIN_API_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    eff_timeout = float(timeout_s) if timeout_s is not None else _get_brain_proxy_timeout()
+    req = urllib.request.Request(
+        f"{brain_url}{path_and_query}",
+        data=body_bytes,
+        headers=headers,
+        method=method,
+    )
+    opener = _build_brain_no_redirect_opener()
+    try:
+        with opener.open(req, timeout=eff_timeout) as resp:
+            raw = resp.read(MAX_BRAIN_PROXY_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_BRAIN_PROXY_RESPONSE_BYTES:
+                return 502, {"error": "Brain API response exceeds size limit"}
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+            except Exception:
+                return 502, {"error": "Invalid JSON response from Brain API"}
+            if not isinstance(parsed, dict):
+                return 502, {"error": "Invalid JSON response from Brain API"}
+            return int(resp.status), parsed
+    except _BrainProxyRedirectError:
+        return 502, {"error": "Brain API redirect blocked"}
+    except urllib.error.HTTPError as err:
+        try:
+            raw_err = err.read(MAX_BRAIN_PROXY_ERROR_BYTES)
+            err_parsed = json.loads(raw_err.decode("utf-8"))
+            if isinstance(err_parsed, dict):
+                return int(err.code), err_parsed
+        except Exception:
+            pass
+        finally:
+            try:
+                err.close()
+            except Exception:
+                pass
+        return int(err.code), {"error": f"Brain API returned HTTP {err.code}"}
+    except Exception as exc:
+        logger.warning("Brain API proxy error (%s): %s", type(exc).__name__, exc)
+        return 503, {"error": "Brain API unreachable"}
 
 
 def build_standalone_demo_jev_tree() -> dict[str, Any]:
@@ -956,7 +1073,7 @@ def _probe_http_json_safe(url: str, timeout_s: float = 0.45) -> tuple[bool, floa
 
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with _build_brain_no_redirect_opener().open(req, timeout=timeout_s) as resp:
             raw = resp.read(65536).decode("utf-8", errors="replace")
             elapsed_ms = max(0.5, round((time.perf_counter() - t0) * 1000.0, 2))
             try:
@@ -4015,36 +4132,28 @@ def _build_frontend_handler(default_api_base: str = "",
 
             brain_url = _get_brain_api_url()
             if brain_url:
-                try:
-                    req = urllib.request.Request(
-                        f"{brain_url}/healthz",
-                        headers={"User-Agent": "OpsCryer-Browser/2.0"},
-                    )
-                    with urllib.request.urlopen(req, timeout=2.5) as resp:
-                        if resp.status == 200:
-                            return 200, {
-                                "status": "ready",
-                                "graph_loaded": True,
-                                "brain_api_connected": True,
-                                "ai_invoked": False,
-                                "airlock_ready": True,
-                                "config_loaded": True,
-                            }
-                        return 503, {
-                            "status": "not_ready",
-                            "reason": f"Brain API health probe returned status {resp.status}",
-                            "graph_loaded": False,
-                            "brain_api_connected": False,
-                            "ai_invoked": False,
-                        }
-                except Exception as exc:
-                    return 503, {
-                        "status": "not_ready",
-                        "reason": f"Brain API health probe failed: {exc}",
-                        "graph_loaded": False,
-                        "brain_api_connected": False,
+                status_code, ready_res = _proxy_brain_json_request(
+                    brain_url, "/healthz", timeout_s=2.5
+                )
+                if status_code == 200:
+                    return 200, {
+                        "status": "ready",
+                        "graph_loaded": True,
+                        "brain_api_connected": True,
                         "ai_invoked": False,
+                        "airlock_ready": True,
+                        "config_loaded": True,
                     }
+                return 503, {
+                    "status": "not_ready",
+                    "reason": str(
+                        ready_res.get("error")
+                        or f"Brain API health probe returned status {status_code}"
+                    ),
+                    "graph_loaded": False,
+                    "brain_api_connected": False,
+                    "ai_invoked": False,
+                }
 
             failure_reasons: list[str] = []
 
@@ -4489,44 +4598,37 @@ def _build_frontend_handler(default_api_base: str = "",
                     if not brain_url:
                         self._send_json(200, {"enabled": False, "scopes": []})
                         return
-                    try:
-                        req = urllib.request.Request(
-                            f"{brain_url}/api/v1/scopes",
-                            headers={"User-Agent": "OpsCryer-Browser/2.0"},
-                        )
-                        with urllib.request.urlopen(req, timeout=_get_brain_proxy_timeout()) as resp:
-                            data = json.loads(resp.read().decode("utf-8"))
-                            self._send_json(resp.status, data)
-                    except urllib.error.HTTPError as err:
-                        try:
-                            err_body = json.loads(err.read().decode("utf-8"))
-                        except Exception:
-                            err_body = {"error": str(err)}
-                        self._send_json(err.code, err_body)
-                    except Exception as exc:
-                        self._send_json(503, {"error": f"Brain API unreachable: {exc}", "enabled": True, "scopes": []})
+                    status_code, payload_out = _proxy_brain_json_request(
+                        brain_url, "/api/v1/scopes"
+                    )
+                    if status_code == 503:
+                        self._send_json(503, {"enabled": True, "scopes": [], **payload_out})
+                    else:
+                        self._send_json(status_code, payload_out)
                     return
                 elif url.path == "/api/v1/brain/status":
                     brain_url = _get_brain_api_url()
                     if not brain_url:
                         self._send_json(200, {"enabled": False})
                         return
-                    try:
-                        req = urllib.request.Request(
-                            f"{brain_url}/healthz",
-                            headers={"User-Agent": "OpsCryer-Browser/2.0"},
+                    status_code, payload_out = _proxy_brain_json_request(
+                        brain_url, "/healthz"
+                    )
+                    if status_code >= 500:
+                        self._send_json(
+                            status_code,
+                            {
+                                "enabled": True,
+                                "brain_api_url": brain_url,
+                                "status": "unreachable",
+                                "error": payload_out.get("error", "Brain API unreachable"),
+                            },
                         )
-                        with urllib.request.urlopen(req, timeout=_get_brain_proxy_timeout()) as resp:
-                            health_json = json.loads(resp.read().decode("utf-8"))
-                            self._send_json(200, {"enabled": True, "brain_api_url": brain_url, **health_json})
-                    except urllib.error.HTTPError as err:
-                        try:
-                            err_body = json.loads(err.read().decode("utf-8"))
-                        except Exception:
-                            err_body = {"error": str(err)}
-                        self._send_json(err.code, {"enabled": True, "brain_api_url": brain_url, **err_body})
-                    except Exception as exc:
-                        self._send_json(503, {"enabled": True, "brain_api_url": brain_url, "status": "unreachable", "error": str(exc)})
+                    else:
+                        self._send_json(
+                            status_code,
+                            {"enabled": True, "brain_api_url": brain_url, **payload_out},
+                        )
                     return
                 elif url.path == "/api/v1/graph/catalog":
                     brain_url = _get_brain_api_url()
@@ -4536,26 +4638,12 @@ def _build_frontend_handler(default_api_base: str = "",
                         qs_parts = [f"live={urllib.parse.quote(live)}"]
                         if scope:
                             qs_parts.insert(0, f"scope={urllib.parse.quote(scope)}")
-                        target_url = f"{brain_url}/api/v1/opscryer/graph?{'&'.join(qs_parts)}"
-                        try:
-                            req = urllib.request.Request(
-                                target_url,
-                                headers={"User-Agent": "OpsCryer-Browser/2.0"},
-                            )
-                            with urllib.request.urlopen(req, timeout=_get_brain_proxy_timeout()) as resp:
-                                payload = json.loads(resp.read().decode("utf-8"))
-                                self._send_json(resp.status, payload)
-                                return
-                        except urllib.error.HTTPError as err:
-                            try:
-                                err_body = json.loads(err.read().decode("utf-8"))
-                            except Exception:
-                                err_body = {"error": str(err)}
-                            self._send_json(err.code, err_body)
-                            return
-                        except Exception as exc:
-                            self._send_json(503, {"error": f"Brain API unreachable: {exc}"})
-                            return
+                        status_code, payload_out = _proxy_brain_json_request(
+                            brain_url,
+                            f"/api/v1/opscryer/graph?{'&'.join(qs_parts)}",
+                        )
+                        self._send_json(status_code, payload_out)
+                        return
                     from cluster_diff_engine import DEFAULT_CATALOG_PATH
                     from cluster_harvester import build_live_cluster_spatial_catalog
                     from live_currencies import build_enriched_live_currencies
@@ -5088,24 +5176,15 @@ def _build_frontend_handler(default_api_base: str = "",
                     if not brain_url:
                         self._send_json(503, {"error": "OPSCRYER_BRAIN_API_URL not configured", "status": "unavailable"})
                         return
-                    try:
-                        req = urllib.request.Request(
-                            f"{brain_url}/api/v1/telemetry/refresh",
-                            data=b"{}",
-                            headers={"Content-Type": "application/json", "User-Agent": "OpsCryer-Browser/2.0"},
-                            method="POST",
-                        )
-                        with urllib.request.urlopen(req, timeout=_get_brain_proxy_timeout()) as resp:
-                            res_payload = json.loads(resp.read().decode("utf-8"))
-                            self._send_json(resp.status, res_payload)
-                    except urllib.error.HTTPError as err:
-                        try:
-                            err_body = json.loads(err.read().decode("utf-8"))
-                        except Exception:
-                            err_body = {"error": str(err)}
-                        self._send_json(err.code, err_body)
-                    except Exception as exc:
-                        self._send_json(503, {"error": f"Brain API unreachable: {exc}", "status": "unavailable"})
+                    status_code, res_payload = _proxy_brain_json_request(
+                        brain_url,
+                        "/api/v1/telemetry/refresh",
+                        method="POST",
+                        body_bytes=b"{}",
+                    )
+                    if status_code == 503:
+                        res_payload = {"status": "unavailable", **res_payload}
+                    self._send_json(status_code, res_payload)
                     return
 
                 if url.path == "/api/v1/brain/dynamic-event":
@@ -5116,25 +5195,15 @@ def _build_frontend_handler(default_api_base: str = "",
                     if content_length > 16384:
                         self._send_json(400, {"error": "Request body exceeds 16 KiB limit"})
                         return
-                    try:
-                        req_bytes = json.dumps(body).encode("utf-8")
-                        req = urllib.request.Request(
-                            f"{brain_url}/api/v1/graph/dynamic-event",
-                            data=req_bytes,
-                            headers={"Content-Type": "application/json", "User-Agent": "OpsCryer-Browser/2.0"},
-                            method="POST",
-                        )
-                        with urllib.request.urlopen(req, timeout=_get_brain_proxy_timeout()) as resp:
-                            res_payload = json.loads(resp.read().decode("utf-8"))
-                            self._send_json(resp.status, res_payload)
-                    except urllib.error.HTTPError as err:
-                        try:
-                            err_body = json.loads(err.read().decode("utf-8"))
-                        except Exception:
-                            err_body = {"error": str(err)}
-                        self._send_json(err.code, err_body)
-                    except Exception as exc:
-                        self._send_json(503, {"error": f"Brain API unreachable: {exc}", "status": "unavailable"})
+                    status_code, res_payload = _proxy_brain_json_request(
+                        brain_url,
+                        "/api/v1/graph/dynamic-event",
+                        method="POST",
+                        body_bytes=json.dumps(body).encode("utf-8"),
+                    )
+                    if status_code == 503:
+                        res_payload = {"status": "unavailable", **res_payload}
+                    self._send_json(status_code, res_payload)
                     return
 
                 if url.path.startswith("/api/v1/actions/"):
