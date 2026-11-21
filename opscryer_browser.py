@@ -1731,15 +1731,123 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
     }
     button:hover { background: rgba(56, 189, 248, 0.2); }
 
-    /* BIG MAIN PANE OF ENCAPSULATED BOXES */
+    /* BIG MAIN PANE OF ENCAPSULATED BOXES + COLLAPSIBLE DATASET TREE SIDEBAR */
+    #workspace-main-split {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+      overflow: hidden;
+    }
     main#spatial-tree-stage {
       flex: 1;
+      min-width: 0;
       display: flex;
       flex-direction: column;
       padding: 0.65rem 1.05rem;
       overflow-y: auto;
       position: relative;
       gap: 0.55rem;
+    }
+    aside#dataset-tree-sidebar {
+      display: none;
+      flex-direction: column;
+      width: 325px;
+      min-width: 265px;
+      max-width: 390px;
+      background: linear-gradient(180deg, rgba(15, 23, 42, 0.98) 0%, rgba(11, 18, 34, 0.98) 100%);
+      border-left: 1px solid var(--border);
+      padding: 0.65rem 0.72rem;
+      gap: 0.45rem;
+      overflow: hidden;
+      font-size: 0.73rem;
+    }
+    .ds-sidebar-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.35rem;
+    }
+    .ds-sidebar-controls {
+      display: flex;
+      align-items: center;
+      gap: 0.3rem;
+      flex-wrap: wrap;
+    }
+    .ds-dogfood-toggle {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.35rem 0.5rem;
+      background: rgba(34, 197, 94, 0.08);
+      border: 1px solid rgba(34, 197, 94, 0.35);
+      border-radius: 6px;
+      color: #86EFAC;
+      font-weight: 700;
+      font-size: 0.71rem;
+      cursor: pointer;
+    }
+    #dataset-eval-output {
+      display: none;
+      padding: 0.38rem 0.5rem;
+      border-radius: 6px;
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      background: rgba(2, 6, 23, 0.85);
+      font-size: 0.68rem;
+      line-height: 1.35;
+      color: #E2E8F0;
+      max-height: 120px;
+      overflow-y: auto;
+    }
+    #dataset-tree-list {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0.14rem;
+      padding-right: 0.2rem;
+      content-visibility: auto;
+    }
+    .ds-tree-row {
+      display: flex;
+      align-items: center;
+      gap: 0.28rem;
+      padding: 0.2rem 0.28rem;
+      border-radius: 5px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      user-select: none;
+    }
+    .ds-tree-row:hover, .ds-tree-row:focus {
+      background: rgba(56, 189, 248, 0.12);
+      border-color: rgba(56, 189, 248, 0.35);
+      outline: none;
+    }
+    .ds-tree-exp {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      padding: 0 0.16rem;
+      font-size: 0.72rem;
+      min-width: 16px;
+      cursor: pointer;
+    }
+    .ds-tree-label {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: #E2E8F0;
+    }
+    .ds-depth-0 .ds-tree-label { font-weight: 800; color: var(--cyan); }
+    .ds-depth-1 .ds-tree-label { font-weight: 700; color: #DDD6FE; }
+    .ds-depth-2 .ds-tree-label { font-weight: 600; color: #FDE68A; }
+    .ds-tree-count {
+      font-size: 0.63rem;
+      color: var(--muted);
+      background: rgba(2, 6, 23, 0.72);
+      border: 1px solid #1E293B;
+      border-radius: 999px;
+      padding: 0.04rem 0.34rem;
     }
     .layer-nav-ribbon {
       display: flex;
@@ -2326,7 +2434,8 @@ __WORKSPACE_LAYOUT_CSS__
 
   <section id="browser-filter-bar" style="display:flex;gap:0.4rem;flex-wrap:wrap;padding:0 1.1rem;margin-top:0.25rem;"></section>
 
-  <!-- BIG MAIN PANE OF ENCAPSULATED LAYER BOXES -->
+  <!-- BIG MAIN PANE OF ENCAPSULATED LAYER BOXES + DATASET TREE SIDEBAR -->
+  <div id="workspace-main-split">
   <main id="spatial-tree-stage">
     <div class="layer-nav-ribbon">
       <div style="display:flex;align-items:center;gap:0.55rem;flex-wrap:wrap;">
@@ -2339,6 +2448,7 @@ __WORKSPACE_LAYOUT_CSS__
         <button type="button" id="view-local-links-btn" class="canvas-view-btn" onclick="setWorkspaceCanvasView('local_links')" style="border-color:var(--cyan);color:var(--cyan);">🔗 Local Links</button>
         <button type="button" id="view-layer-boxes-btn" class="canvas-view-btn active" onclick="setWorkspaceCanvasView('boxes')" style="border-color:var(--green);color:var(--green);">📦 Layer Boxes</button>
         <button type="button" id="toggle-world-map-btn" class="canvas-view-btn" onclick="toggleWorldMapView()" style="border-color:var(--amber);color:var(--amber);">🗺️ 2.5D World Map</button>
+        <button type="button" id="toggle-dataset-sidebar-btn" onclick="toggleDatasetSidebar()" style="border-color:var(--purple);color:#E9D5FF;">🌲 Datasets</button>
         <a href="/world-map" style="text-decoration:none;font-size:0.71rem;font-weight:700;color:var(--cyan);padding:0.2rem 0.45rem;border:1px solid rgba(56,189,248,0.4);border-radius:6px;background:#0F172A;">↗ Full Map</a>
         <button type="button" onclick="enterSelectedBoxLayer()">↘ Dive [Q]</button>
         <button type="button" onclick="ascendBoxLayer()">⬆ Ascend [W]</button>
@@ -2513,6 +2623,29 @@ __WORKSPACE_LAYOUT_CSS__
       <div id="inline-wm-group-grid" aria-label="Selected Squad Units"></div>
     </section>
   </main>
+
+  <!-- COLLAPSIBLE NORMALIZED DATASET TREE & 3-TOOL SELF-DOGFOOD SETTINGS SIDEBAR -->
+  <aside id="dataset-tree-sidebar" aria-label="Dataset Tree Settings Sidebar">
+    <div class="ds-sidebar-header">
+      <strong style="color:var(--cyan);font-size:0.79rem;">🌲 Dataset Tree Settings</strong>
+      <button type="button" onclick="toggleDatasetSidebar(false)" style="border-color:var(--muted);color:var(--muted);padding:0.12rem 0.42rem;">✕</button>
+    </div>
+    <span class="badge" id="dataset-tree-stats" style="border-color:var(--cyan);color:var(--cyan);align-self:flex-start;">0/0 active • 0ms mask</span>
+    <label class="ds-dogfood-toggle">
+      <input type="checkbox" id="ds-toggle-dogfood-chk" onchange="toggleDogfoodDataset(this.checked)" />
+      <span>🐕 Dogfood 3-Tool Suite (opscryer + brain + meshworks)</span>
+    </label>
+    <div class="ds-sidebar-controls">
+      <button type="button" id="ds-select-all-btn" onclick="if(window.datasetTreeStore)window.datasetTreeStore.setAll(true)" style="padding:0.16rem 0.45rem;font-size:0.68rem;">☑ All</button>
+      <button type="button" id="ds-select-none-btn" onclick="if(window.datasetTreeStore)window.datasetTreeStore.setAll(false)" style="padding:0.16rem 0.45rem;font-size:0.68rem;">☐ None</button>
+      <button type="button" id="ds-focus-dogfood-btn" onclick="focusDogfoodSuiteRoot()" style="padding:0.16rem 0.45rem;font-size:0.68rem;border-color:var(--green);color:#86EFAC;">🎯 Focus Suite</button>
+      <button type="button" id="ds-run-eval-btn" onclick="runDogfoodSelfEval()" style="padding:0.16rem 0.45rem;font-size:0.68rem;border-color:var(--amber);color:var(--amber);">🧪 Self-Eval</button>
+    </div>
+    <input type="search" id="dataset-tree-search" placeholder="Filter datasets, repos, 7 levels, nodes..." aria-label="Filter Dataset Tree" oninput="onDatasetTreeSearchInput(this.value)" />
+    <div id="dataset-eval-output" aria-live="polite"></div>
+    <div id="dataset-tree-list" role="tree" aria-label="Dataset Hierarchy Checklist"></div>
+  </aside>
+  </div>
 
   <!-- COLLAPSIBLE TACTICAL TOOLS DRAWER (PATHFINDER, JEV SIMULATOR, GRAPH Q&A) -->
   <section class="qa-dock" id="rts-tools-drawer">
@@ -2860,12 +2993,14 @@ __WORKSPACE_LAYOUT_DIALOG__
           this.catalog = STANDALONE_DEMO_DATASET;
           badge.textContent = 'STANDALONE_MOCK';
           this.rebuildFastIndex();
+          if (typeof window !== 'undefined' && typeof window.syncPrimaryCatalogToDatasetStore === 'function') window.syncPrimaryCatalogToDatasetStore(this.catalog);
           if (typeof window !== 'undefined' && typeof window.syncInlineWorldMapCatalog === 'function') window.syncInlineWorldMapCatalog();
           return;
         }
         if (this.mode === 'CUSTOM_JSON_PACK') {
           badge.textContent = 'CUSTOM_JSON_PACK';
           this.rebuildFastIndex();
+          if (typeof window !== 'undefined' && typeof window.syncPrimaryCatalogToDatasetStore === 'function') window.syncPrimaryCatalogToDatasetStore(this.catalog);
           if (typeof window !== 'undefined' && typeof window.syncInlineWorldMapCatalog === 'function') window.syncInlineWorldMapCatalog();
           return;
         }
@@ -2907,6 +3042,7 @@ __WORKSPACE_LAYOUT_DIALOG__
           }
         }
         this.rebuildFastIndex();
+        if (typeof window !== 'undefined' && typeof window.syncPrimaryCatalogToDatasetStore === 'function') window.syncPrimaryCatalogToDatasetStore(this.catalog);
         if (typeof window !== 'undefined' && typeof window.syncInlineWorldMapCatalog === 'function') window.syncInlineWorldMapCatalog();
       },
 
@@ -3776,6 +3912,7 @@ __WORKSPACE_LAYOUT_DIALOG__
       const liveCurrencies = (SpatialGraphAdapter.catalog && Array.isArray(SpatialGraphAdapter.catalog.rts_currencies)) ? SpatialGraphAdapter.catalog.rts_currencies : [];
       SpatialGraphAdapter.catalog = {...SpatialGraphAdapter.catalog, nodes: baseNodes, edges: baseEdges, rts_currencies: liveCurrencies};
       SpatialGraphAdapter.rebuildFastIndex();
+      if (typeof window !== 'undefined' && typeof window.syncPrimaryCatalogToDatasetStore === 'function') window.syncPrimaryCatalogToDatasetStore(SpatialGraphAdapter.catalog);
       const ecoRev = String((SpatialGraphAdapter.catalog && SpatialGraphAdapter.catalog.ecosystem_revision) || '');
       if (ecoRev) lastSeenEcosystemRevision = ecoRev;
       if ($('adapter-mode-badge')) {
@@ -4189,6 +4326,7 @@ __WORKSPACE_LAYOUT_DIALOG__
       else if (k === 'w' || k === 'W' || k === 'Escape' || k === 'Backspace') ascendBoxLayer();
     }
 __GRAPH_LAYERS_JS__
+__DATASET_TREE_STORE_JS__
 __WORLD_MAP_ENGINE_JS__
     let activeCanvasView = 'boxes';
     let activeLevelFilter = null;
@@ -4670,11 +4808,232 @@ __WORKSPACE_LAYOUT_JS__
           });
           strip.replaceChildren(...nodes);
         }
+        const qsNow = new URLSearchParams((window.location && window.location.search) || '');
+        if ((cfg && cfg.integrations && cfg.integrations.dogfood_dataset_default) || qsNow.get('dogfood') === '1') {
+          await toggleDogfoodDataset(true);
+        }
       } catch (_err) {}
+    }
+
+    let primaryRawCatalog = null;
+    let dogfoodCatalogCache = null;
+    let dogfoodEnabled = false;
+    let datasetTreeStore = null;
+    let datasetTreeSidebarView = null;
+    let applyingDatasetMask = false;
+
+    function ensureDatasetTreeStore() {
+      if (datasetTreeStore || typeof window === 'undefined' || !window.OpsCryerDatasetStore) return datasetTreeStore;
+      datasetTreeStore = window.OpsCryerDatasetStore.createDatasetTreeStore([]);
+      datasetTreeStore.subscribe(snap => {
+        applyDatasetMaskToWorkspace(snap);
+      });
+      datasetTreeSidebarView = window.OpsCryerDatasetStore.bindDatasetTreeSidebar({
+        store: datasetTreeStore,
+        treeId: 'dataset-tree-list',
+        statsId: 'dataset-tree-stats',
+        onFocusGraphNode: gid => {
+          if (!gid || !SpatialGraphAdapter.getNode(gid)) return;
+          SpatialGraphAdapter.selectNode(gid, false);
+          if (activeCanvasView === 'local_links') renderLocalLinksView(gid);
+          if (activeCanvasView === 'world_map' && inlineWmController) inlineWmController.centerOnIds([gid]);
+        }
+      });
+      window.datasetTreeStore = datasetTreeStore;
+      return datasetTreeStore;
+    }
+
+    function buildCombinedRawCatalog() {
+      const pNodes = (primaryRawCatalog && Array.isArray(primaryRawCatalog.nodes)) ? primaryRawCatalog.nodes : [];
+      const pEdges = (primaryRawCatalog && Array.isArray(primaryRawCatalog.edges)) ? primaryRawCatalog.edges : [];
+      const dNodes = (dogfoodEnabled && dogfoodCatalogCache && Array.isArray(dogfoodCatalogCache.nodes)) ? dogfoodCatalogCache.nodes : [];
+      const dEdges = (dogfoodEnabled && dogfoodCatalogCache && Array.isArray(dogfoodCatalogCache.edges)) ? dogfoodCatalogCache.edges : [];
+      const mergedNodes = [];
+      const seen = new Set();
+      pNodes.forEach(n => {
+        if (!n || !n.id || seen.has(String(n.id))) return;
+        seen.add(String(n.id));
+        mergedNodes.push({...n, drilldown_children: Array.isArray(n.drilldown_children) ? n.drilldown_children.slice() : []});
+      });
+      dNodes.forEach(n => {
+        if (!n || !n.id || seen.has(String(n.id))) return;
+        seen.add(String(n.id));
+        mergedNodes.push({...n, drilldown_children: Array.isArray(n.drilldown_children) ? n.drilldown_children.slice() : []});
+      });
+      const mergedEdges = pEdges.concat(dEdges);
+      if (pNodes.length && dNodes.length && dogfoodCatalogCache && dogfoodCatalogCache.root_node_id) {
+        const pRootId = String((primaryRawCatalog && primaryRawCatalog.root_node_id) || pNodes[0].id);
+        const dRootId = String(dogfoodCatalogCache.root_node_id);
+        const pRoot = mergedNodes.find(n => String(n.id) === pRootId);
+        if (pRoot && pRootId !== dRootId && !pRoot.drilldown_children.includes(dRootId)) {
+          pRoot.drilldown_children.push(dRootId);
+          mergedEdges.push({source: pRootId, target: dRootId, relation: 'dogfood_suite_dataset'});
+        }
+      }
+      const baseMeta = primaryRawCatalog ? {...primaryRawCatalog} : (dogfoodCatalogCache ? {...dogfoodCatalogCache} : {});
+      if (!pNodes.length && dogfoodCatalogCache && dogfoodCatalogCache.root_node_id) {
+        baseMeta.root_node_id = dogfoodCatalogCache.root_node_id;
+      }
+      return {...baseMeta, nodes: mergedNodes, edges: mergedEdges};
+    }
+
+    function rebuildDatasetStoreInputs(preserveSelection) {
+      const store = ensureDatasetTreeStore();
+      if (!store) return;
+      const dsList = [];
+      const pNodes = (primaryRawCatalog && Array.isArray(primaryRawCatalog.nodes)) ? primaryRawCatalog.nodes : [];
+      if (pNodes.length) {
+        const pLabel = String((primaryRawCatalog && (primaryRawCatalog.dataset_label || primaryRawCatalog.scope_id || primaryRawCatalog.source)) || 'Primary Active Graph');
+        dsList.push({dataset_id: 'primary_active_graph', label: 'Primary: ' + pLabel, enabled: true, nodes: pNodes});
+      }
+      if (dogfoodEnabled && dogfoodCatalogCache && Array.isArray(dogfoodCatalogCache.nodes) && dogfoodCatalogCache.nodes.length) {
+        dsList.push({
+          dataset_id: String(dogfoodCatalogCache.dataset_id || 'dogfood_3tool_suite'),
+          label: String(dogfoodCatalogCache.dataset_label || 'Dogfood 3-Tool Suite (opscryer + brain + meshworks)'),
+          enabled: true,
+          nodes: dogfoodCatalogCache.nodes
+        });
+      }
+      store.setDatasets(dsList, Boolean(preserveSelection));
+    }
+
+    function syncPrimaryCatalogToDatasetStore(rawCatalog) {
+      if (applyingDatasetMask || !rawCatalog || !Array.isArray(rawCatalog.nodes)) return;
+      primaryRawCatalog = rawCatalog;
+      rebuildDatasetStoreInputs(false);
+    }
+
+    function applyDatasetMaskToWorkspace(snap) {
+      if (applyingDatasetMask || !snap) return;
+      const combined = buildCombinedRawCatalog();
+      const allSelectedNoDogfood = !dogfoodEnabled && snap.totalLeaves > 0 && snap.includedLeaves === snap.totalLeaves && SpatialGraphAdapter.catalog === primaryRawCatalog;
+      if (allSelectedNoDogfood) return;
+      const activeSet = snap.activeGraphNodeIds || new Set();
+      const filteredNodes = combined.nodes
+        .filter(n => activeSet.has(String(n.id)))
+        .map(n => ({...n, drilldown_children: (n.drilldown_children || []).filter(cid => activeSet.has(String(cid)))}));
+      const filteredEdges = combined.edges.filter(e => activeSet.has(String(e.source)) && activeSet.has(String(e.target)));
+      let nextRoot = combined.root_node_id;
+      if (!nextRoot || !activeSet.has(String(nextRoot))) {
+        nextRoot = filteredNodes.length ? String(filteredNodes[0].id) : '';
+      }
+      applyingDatasetMask = true;
+      try {
+        SpatialGraphAdapter.catalog = {...combined, root_node_id: nextRoot, nodes: filteredNodes, edges: filteredEdges};
+        SpatialGraphAdapter.rebuildFastIndex();
+        syncInlineWorldMapCatalog();
+        if (!filteredNodes.length) {
+          SpatialGraphAdapter.currentId = null;
+          SpatialGraphAdapter.selectedBoxId = null;
+          const listEl = $('browser-children-list');
+          if (listEl && typeof listEl.replaceChildren === 'function') {
+            const emptyCard = mk('div');
+            if (emptyCard.style) emptyCard.style.cssText = 'padding:1rem;border:1px dashed var(--amber);border-radius:8px;color:var(--amber);font-size:0.8rem;';
+            emptyCard.textContent = 'All dataset tree branches are unchecked (0 active nodes). Check any dataset, repo, or level in the 🌲 Datasets sidebar to display nodes.';
+            listEl.replaceChildren(emptyCard);
+          }
+          renderSevenLevelAndTacticalBars([]);
+          if (activeCanvasView === 'local_links') renderLocalLinksView('');
+        } else {
+          const keepId = (SpatialGraphAdapter.currentId && activeSet.has(String(SpatialGraphAdapter.currentId)))
+            ? SpatialGraphAdapter.currentId
+            : (nextRoot || String(filteredNodes[0].id));
+          SpatialGraphAdapter.historyStack = (SpatialGraphAdapter.historyStack || []).filter(id => activeSet.has(String(id)));
+          SpatialGraphAdapter.selectNode(keepId, true);
+          if (activeCanvasView === 'local_links') {
+            renderLocalLinksView(SpatialGraphAdapter.selectedBoxId || keepId);
+          }
+        }
+      } finally {
+        applyingDatasetMask = false;
+      }
+    }
+
+    function toggleDatasetSidebar(forceOpen) {
+      if (window.workspaceLayoutController) {
+        return window.workspaceLayoutController.togglePanel('dataset_sidebar', typeof forceOpen === 'boolean' ? forceOpen : undefined);
+      }
+      if (typeof document !== 'undefined' && document.body && document.body.getAttribute) {
+        const cur = document.body.getAttribute('data-panel-dataset-sidebar') === 'on';
+        const next = typeof forceOpen === 'boolean' ? forceOpen : !cur;
+        document.body.setAttribute('data-panel-dataset-sidebar', next ? 'on' : 'off');
+        return next;
+      }
+      return false;
+    }
+
+    async function toggleDogfoodDataset(enabled, explicitPayload) {
+      dogfoodEnabled = Boolean(enabled);
+      const chk = $('ds-toggle-dogfood-chk');
+      if (chk) chk.checked = dogfoodEnabled;
+      if (dogfoodEnabled && explicitPayload && Array.isArray(explicitPayload.nodes)) {
+        dogfoodCatalogCache = explicitPayload;
+      } else if (dogfoodEnabled && !dogfoodCatalogCache && typeof fetch === 'function') {
+        const apiBase = (SpatialGraphAdapter && SpatialGraphAdapter.apiBase) ? SpatialGraphAdapter.apiBase : (DEFAULT_API_BASE || '');
+        try {
+          const res = await fetch((apiBase || '') + '/api/v1/datasets/dogfood', {cache: 'no-store'});
+          if (res.ok) dogfoodCatalogCache = await res.json();
+        } catch (_err) {}
+      }
+      rebuildDatasetStoreInputs(true);
+      if (dogfoodEnabled && dogfoodCatalogCache && dogfoodCatalogCache.root_node_id && (!primaryRawCatalog || !(primaryRawCatalog.nodes || []).length)) {
+        SpatialGraphAdapter.selectNode(dogfoodCatalogCache.root_node_id, true);
+      }
+      return dogfoodEnabled;
+    }
+
+    function focusDogfoodSuiteRoot() {
+      if (!dogfoodEnabled) {
+        toggleDogfoodDataset(true).then(() => {
+          if (dogfoodCatalogCache && dogfoodCatalogCache.root_node_id && SpatialGraphAdapter.getNode(dogfoodCatalogCache.root_node_id)) {
+            SpatialGraphAdapter.selectNode(dogfoodCatalogCache.root_node_id, false);
+          }
+        });
+        return;
+      }
+      if (dogfoodCatalogCache && dogfoodCatalogCache.root_node_id && SpatialGraphAdapter.getNode(dogfoodCatalogCache.root_node_id)) {
+        SpatialGraphAdapter.selectNode(dogfoodCatalogCache.root_node_id, false);
+      }
+    }
+
+    async function runDogfoodSelfEval() {
+      const outEl = $('dataset-eval-output');
+      if (!outEl) return null;
+      if (outEl.style) outEl.style.display = 'block';
+      outEl.textContent = 'Running 3-Tool Self-Understanding Eval...';
+      const apiBase = (SpatialGraphAdapter && SpatialGraphAdapter.apiBase) ? SpatialGraphAdapter.apiBase : (DEFAULT_API_BASE || '');
+      try {
+        const res = await fetch((apiBase || '') + '/api/v1/datasets/dogfood?eval=1', {cache: 'no-store'});
+        if (!res.ok) {
+          outEl.textContent = 'Self-Eval HTTP ' + res.status;
+          return null;
+        }
+        const data = await res.json();
+        dogfoodCatalogCache = data;
+        const ev = data.self_eval || {};
+        const header = (ev.passed ? '✅ VERIFIED PASS' : '❌ FAILED') + ' • ' + String(ev.checks_passed || 0) + '/' + String(ev.checks_executed || 0) + ' checks passed';
+        const lines = [header].concat((ev.checks || []).map(c => (c.passed ? '✓ ' : '✗ ') + String(c.check_id) + ': ' + String(c.detail || '')));
+        outEl.textContent = lines.join(' | ');
+        return ev;
+      } catch (err) {
+        outEl.textContent = 'Self-Eval unavailable offline: ' + String((err && err.message) || 'fetch failed');
+        return null;
+      }
+    }
+
+    function onDatasetTreeSearchInput(val) {
+      const store = ensureDatasetTreeStore();
+      if (store) store.setSearchQuery(val);
     }
 
     window.refreshSwarmC2Panel = refreshSwarmC2Panel;
     window.syncInlineWorldMapCatalog = syncInlineWorldMapCatalog;
+    window.syncPrimaryCatalogToDatasetStore = syncPrimaryCatalogToDatasetStore;
+    window.toggleDatasetSidebar = toggleDatasetSidebar;
+    window.toggleDogfoodDataset = toggleDogfoodDataset;
+    window.focusDogfoodSuiteRoot = focusDogfoodSuiteRoot;
+    window.runDogfoodSelfEval = runDogfoodSelfEval;
+    window.onDatasetTreeSearchInput = onDatasetTreeSearchInput;
     window.setWorkspaceCanvasView = setWorkspaceCanvasView;
     window.toggleWorldMapView = toggleWorldMapView;
     window.renderLocalLinksView = renderLocalLinksView;
@@ -4698,6 +5057,7 @@ __WORKSPACE_LAYOUT_JS__
 </body>
 </html>
 """
+    from dataset_tree_store import build_dataset_tree_store_js
     from graph_layers import build_graph_layers_js
     from world_map_engine import build_world_map_engine_js
     from workspace_layout import (
@@ -4707,6 +5067,7 @@ __WORKSPACE_LAYOUT_JS__
     )
 
     graph_layers_js = build_graph_layers_js().replace("</", "<\\/")
+    dataset_tree_store_js = build_dataset_tree_store_js().replace("</", "<\\/")
     world_map_js = build_world_map_engine_js().replace("</", "<\\/")
     workspace_layout_css = build_workspace_layout_css()
     workspace_layout_dialog = build_workspace_layout_dialog_html(include_view_switcher=True)
@@ -4715,6 +5076,7 @@ __WORKSPACE_LAYOUT_JS__
         html.replace("__WORKSPACE_LAYOUT_CSS__", workspace_layout_css)
         .replace("__WORKSPACE_LAYOUT_DIALOG__", workspace_layout_dialog)
         .replace("__GRAPH_LAYERS_JS__", graph_layers_js)
+        .replace("__DATASET_TREE_STORE_JS__", dataset_tree_store_js)
         .replace("__WORLD_MAP_ENGINE_JS__", world_map_js)
         .replace("__WORKSPACE_LAYOUT_JS__", workspace_layout_js)
     )
@@ -5587,6 +5949,8 @@ def _build_frontend_handler(default_api_base: str = "",
                     "/api/v1/world-map/layout": {"scope", "mode", "nodes"},
                     "/api/v1/world-map/unit-types": set(),
                     "/api/v1/graph/levels": {"node_ids", "scope"},
+                    "/api/v1/datasets/dogfood": {"eval"},
+                    "/api/v1/datasets/tree": {"include_dogfood", "scope"},
                     "/api/v1/workspace/config": set(),
                     "/api/v1/swarm/c2-summary": set(),
                 }
@@ -5625,14 +5989,84 @@ def _build_frontend_handler(default_api_base: str = "",
 
                     payload = list_unit_types()
                 elif url.path == "/api/v1/workspace/config":
+                    from dataset_tree_store import is_dogfood_dataset_default_enabled
                     from workspace_layout import build_workspace_config_payload
 
                     payload = build_workspace_config_payload(
                         brain_api_enabled=bool(_get_brain_api_url()),
                         swarm_c2_enabled=bool(_get_swarm_api_url()),
                         telemetry_api_enabled=bool(_get_telemetry_api_url()),
+                        dogfood_dataset_default=is_dogfood_dataset_default_enabled(),
                     )
                     payload["integrations"]["truth_mode"] = _is_truth_mode_enabled()
+                elif url.path == "/api/v1/datasets/dogfood":
+                    from dataset_tree_store import (
+                        build_dogfood_three_tool_dataset,
+                        evaluate_dogfood_self_understanding,
+                    )
+
+                    eval_val = query.get("eval", ["0"])[0]
+                    if eval_val not in {"0", "1"}:
+                        raise ValueError("Invalid query parameters")
+                    payload = build_dogfood_three_tool_dataset()
+                    if eval_val == "1":
+                        payload["self_eval"] = evaluate_dogfood_self_understanding(payload)
+                elif url.path == "/api/v1/datasets/tree":
+                    from dataset_tree_store import (
+                        DOGFOOD_DATASET_ID,
+                        PRIMARY_DATASET_ID,
+                        build_dogfood_three_tool_dataset,
+                        build_normalized_dataset_tree,
+                        is_dogfood_dataset_default_enabled,
+                    )
+
+                    inc_val = query.get("include_dogfood", ["0"])[0]
+                    if inc_val not in {"0", "1"}:
+                        raise ValueError("Invalid query parameters")
+                    scope_val = query.get("scope", [""])[0]
+                    if "scope" in query and not re.match(r"^[a-zA-Z0-9_.-]{1,64}$", scope_val):
+                        raise ValueError("Invalid query parameters")
+                    brain_url = _get_brain_api_url()
+                    if brain_url:
+                        qs_parts = ["live=0"]
+                        if scope_val:
+                            qs_parts.insert(0, f"scope={urllib.parse.quote(scope_val)}")
+                        st_b, brain_payload = _proxy_brain_json_request(
+                            brain_url, f"/api/v1/opscryer/graph?{'&'.join(qs_parts)}"
+                        )
+                        if st_b >= 400 or not isinstance(brain_payload, dict) or not isinstance(brain_payload.get("nodes"), list):
+                            err_body = brain_payload if isinstance(brain_payload, dict) else {"error": "Brain API unavailable"}
+                            self._send_json(st_b if st_b >= 400 else 503, err_body)
+                            return
+                        primary_cat = brain_payload
+                    else:
+                        overlay_on = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
+                        primary_cat = deepcopy(self._get_unified_catalog(include_ecosystem=overlay_on))
+                    ds_entries: list[dict[str, Any]] = [
+                        {
+                            "dataset_id": PRIMARY_DATASET_ID,
+                            "label": f"Primary: {primary_cat.get('scope_id') or primary_cat.get('source') or 'active_graph'}",
+                            "enabled_default": True,
+                            "nodes": primary_cat.get("nodes") or [],
+                        }
+                    ]
+                    include_dogfood = inc_val == "1" or is_dogfood_dataset_default_enabled()
+                    if include_dogfood:
+                        df = build_dogfood_three_tool_dataset()
+                        ds_entries.append(
+                            {
+                                "dataset_id": DOGFOOD_DATASET_ID,
+                                "label": str(df.get("dataset_label") or "Dogfood 3-Tool Suite (opscryer + brain + meshworks)"),
+                                "enabled_default": True,
+                                "nodes": df.get("nodes") or [],
+                            }
+                        )
+                    payload = build_normalized_dataset_tree(ds_entries)
+                    payload["dogfood_included"] = include_dogfood
+                    payload["datasets_meta"] = [
+                        {"dataset_id": d["dataset_id"], "label": d["label"], "node_count": len(d["nodes"])}
+                        for d in ds_entries
+                    ]
                 elif url.path == "/api/v1/graph/levels":
                     from graph_layers import analyze_selection_graph_levels
 

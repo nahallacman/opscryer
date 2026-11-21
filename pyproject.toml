@@ -28,6 +28,7 @@ py-modules = [
     "cluster_diff_engine",
     "cluster_harvester",
     "cybersecurity_bridge",
+    "dataset_tree_store",
     "demo_rehearsal",
     "dogfood_graph",
     "environment_adapters",
