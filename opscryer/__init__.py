@@ -46,7 +46,7 @@ PACKAGE_SUBSYSTEMS = {
             'secops_vulnerability_cockpit', 'live_metrics_poller',
             'environment_adapters', 'openapi_spec', 'scale_benchmark',
             'chat_walkthrough', 'jev_calibration_eval', 'tactical_security_deck',
-            'unit_archetypes', 'world_map_engine', 'workspace_layout',
+            'unit_archetypes', 'world_map_engine', 'workspace_layout', 'graph_layers',
         ],
         'responsibility': 'Suite HTML portals and their supporting application catalogs.',
     },

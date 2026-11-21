@@ -754,6 +754,52 @@ def _get_telemetry_api_url() -> str:
     return _get_validated_upstream_url("OPSCRYER_TELEMETRY_API_URL")
 
 
+def _is_truth_mode_enabled() -> bool:
+    """Return True when OPSCRYER_TRUTH_MODE disables synthetic/demo fallbacks in served runtimes."""
+    raw = os.environ.get("OPSCRYER_TRUTH_MODE", "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _get_truth_workspace_dir() -> Path | None:
+    """Return an optional local workspace path configured via OPSCRYER_TRUTH_WORKSPACE."""
+    raw = os.environ.get("OPSCRYER_TRUTH_WORKSPACE", "").strip()
+    if not raw:
+        return None
+    candidate = Path(raw).expanduser()
+    if candidate.is_symlink():
+        return None
+    resolved = candidate.resolve()
+    return resolved if resolved.is_dir() else None
+
+
+def _build_empty_truth_catalog(reason: str) -> dict[str, Any]:
+    """Return an honest zero-fabrication catalog when no live truth source is available."""
+    return {
+        "schema_version": CONTRACT_VERSION,
+        "source": "truth_source_unavailable",
+        "example": False,
+        "truth_mode": True,
+        "error": reason,
+        "node_count": 0,
+        "edge_count": 0,
+        "nodes": [],
+        "edges": [],
+        "rts_currencies": [
+            {"currency_id": cid, "icon": icon, "label": lbl, "display_value": "Unavailable", "supply_kind": kind, "hex_color": "#94A3B8", "available": False, "dropdown_items": []}
+            for cid, icon, lbl, kind in (
+                ("nodes", "🖥️", "Nodes", "supply_cap"),
+                ("cpu_load", "⚡", "CPU Load", "currency_rate"),
+                ("ram_load", "🧠", "RAM Load", "currency_rate"),
+                ("network_load", "🌐", "Network Routes", "currency_rate"),
+                ("build_supply", "🍖", "Build Supply", "food_supply"),
+                ("renovate_failures", "🔧", "Renovate", "upkeep_alert"),
+                ("open_mrs", "📬", "Open MRs", "production_queue"),
+            )
+        ],
+        "object_archetypes": STANDALONE_OBJECT_ARCHETYPES,
+    }
+
+
 def _get_brain_proxy_timeout() -> float:
     """Configurable upstream timeout for Brain Live API proxy calls (default 15s)."""
     try:
@@ -2034,6 +2080,135 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
     .wm-group-tab { font-size: 0.65rem; padding: 0.14rem 0.36rem; border-color: #334155; }
     .wm-group-tab.populated { border-color: var(--amber); color: var(--amber); }
     .wm-layer-pill { font-size: 0.66rem; padding: 0.15rem 0.4rem; border-color: #475569; }
+    .kg-level-stats-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.25rem;
+      align-items: center;
+    }
+    .kg-level-stat-pill {
+      font-size: 0.64rem;
+      padding: 0.14rem 0.42rem;
+      border-radius: 999px;
+      border: 1px solid #334155;
+      background: #0F172A;
+      color: var(--text);
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .kg-level-stat-pill.empty { opacity: 0.48; }
+    .kg-level-stat-pill.active {
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.45);
+      background: rgba(56, 189, 248, 0.18);
+    }
+    #graph-level-breakdown-bar,
+    #tactical-6color-ribbon {
+      display: flex;
+      align-items: center;
+      gap: 0.32rem;
+      flex-wrap: wrap;
+      padding: 0.28rem 0.6rem;
+      background: rgba(11, 18, 34, 0.92);
+      border: 1px solid #1E293B;
+      border-radius: 8px;
+      font-size: 0.7rem;
+    }
+    .tactical-status-pill {
+      font-size: 0.65rem;
+      padding: 0.14rem 0.45rem;
+      border-radius: 999px;
+      background: #0F172A;
+      border: 1px solid #334155;
+      color: var(--text);
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .tactical-status-pill.active {
+      box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.5);
+      background: rgba(245, 158, 11, 0.16);
+    }
+    #truth-status-banner {
+      padding: 0.45rem 0.75rem;
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid var(--red);
+      border-left: 4px solid var(--red);
+      border-radius: 8px;
+      color: #FECACA;
+      font-size: 0.75rem;
+      font-weight: 700;
+    }
+    #inline-local-links-stage {
+      display: none;
+      position: relative;
+      flex: 1;
+      min-height: 360px;
+      padding: 0.75rem;
+      background: radial-gradient(circle at 50% 35%, #0D182F 0%, #050912 85%);
+      border: 1px solid #334155;
+      border-radius: 10px;
+      overflow: auto;
+    }
+    .local-links-grid {
+      position: relative;
+      z-index: 2;
+      display: grid;
+      grid-template-columns: minmax(185px, 0.9fr) minmax(280px, 1.35fr) minmax(220px, 1.15fr);
+      gap: 0.9rem;
+      align-items: start;
+    }
+    .local-links-col {
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
+      background: rgba(9, 16, 30, 0.88);
+      border: 1px solid #1E293B;
+      border-radius: 9px;
+      padding: 0.6rem;
+    }
+    .local-links-col-title {
+      font-size: 0.68rem;
+      font-weight: 800;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--cyan);
+    }
+    .local-links-focal-card {
+      background: linear-gradient(180deg, rgba(17, 28, 51, 0.96) 0%, rgba(9, 16, 30, 0.96) 100%);
+      border: 2px solid var(--cyan);
+      border-radius: 10px;
+      padding: 0.75rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.48rem;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    }
+    .local-links-tech-dock {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 0.4rem;
+      margin-top: 0.2rem;
+    }
+    .local-links-tech-box {
+      background: #060B16;
+      border: 1px solid #26354D;
+      border-radius: 7px;
+      padding: 0.4rem 0.5rem;
+      font-size: 0.7rem;
+    }
+    svg#local-links-svg-overlay {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 1;
+    }
+    .canvas-view-btn.active {
+      background: rgba(56, 189, 248, 0.24);
+      border-color: var(--cyan) !important;
+      color: #F8FAFC !important;
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.45);
+    }
     dialog#wm-inline-forge-dialog {
       border: 1px solid var(--cyan);
       border-radius: 10px;
@@ -2160,17 +2335,28 @@ __WORKSPACE_LAYOUT_CSS__
         <div id="browser-ancestor-list"></div>
       </div>
       <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
-        <span style="font-size:0.71rem;color:var(--muted);">🖱️ Click = Select/Inspect • Double-Click / [Q] = Dive • Ctrl/Alt+Wheel = Layer Zoom • [W]/Esc = Ascend</span>
-        <button type="button" id="toggle-world-map-btn" onclick="toggleWorldMapView()" style="border-color:var(--amber);color:var(--amber);">🗺️ 2.5D World Map View</button>
-        <a href="/world-map" style="text-decoration:none;font-size:0.71rem;font-weight:700;color:var(--cyan);padding:0.2rem 0.45rem;border:1px solid rgba(56,189,248,0.4);border-radius:6px;background:#0F172A;">↗ Full World Map</a>
-        <button type="button" onclick="enterSelectedBoxLayer()">↘ Dive Selected [Q]</button>
-        <button type="button" onclick="ascendBoxLayer()">⬆ Ascend Layer [W]</button>
+        <span style="font-size:0.71rem;color:var(--muted);">🖱️ Click = Select • DblClick/[Q] = Dive • [W]/Esc = Ascend</span>
+        <button type="button" id="view-local-links-btn" class="canvas-view-btn" onclick="setWorkspaceCanvasView('local_links')" style="border-color:var(--cyan);color:var(--cyan);">🔗 Local Links</button>
+        <button type="button" id="view-layer-boxes-btn" class="canvas-view-btn active" onclick="setWorkspaceCanvasView('boxes')" style="border-color:var(--green);color:var(--green);">📦 Layer Boxes</button>
+        <button type="button" id="toggle-world-map-btn" class="canvas-view-btn" onclick="toggleWorldMapView()" style="border-color:var(--amber);color:var(--amber);">🗺️ 2.5D World Map</button>
+        <a href="/world-map" style="text-decoration:none;font-size:0.71rem;font-weight:700;color:var(--cyan);padding:0.2rem 0.45rem;border:1px solid rgba(56,189,248,0.4);border-radius:6px;background:#0F172A;">↗ Full Map</a>
+        <button type="button" onclick="enterSelectedBoxLayer()">↘ Dive [Q]</button>
+        <button type="button" onclick="ascendBoxLayer()">⬆ Ascend [W]</button>
         <button type="button" onclick="resetToRootLayer()">🏠 Root [L0]</button>
       </div>
     </div>
 
     <!-- CROSS-LAYER UPSTREAM / DOWNSTREAM CONNECTION RIBBON -->
     <div id="rts-connection-ribbon" style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;font-size:0.71rem;color:var(--muted);"></div>
+
+    <!-- 7-LEVEL KNOWLEDGE GRAPH BREAKDOWN RIBBON (PROJECT -> CONTRACT) -->
+    <div id="graph-level-breakdown-bar" aria-label="7-Level Knowledge Graph Breakdown"></div>
+
+    <!-- 6-COLOR REAL-SIGNAL TACTICAL STATUS RIBBON (PORTED FROM SWARM-MEMORY HUD) -->
+    <div id="tactical-6color-ribbon" aria-label="6-Color Tactical Status Filter Ribbon"></div>
+
+    <!-- HONEST FULL-TRUTH DATA STATUS BANNER (ONLY VISIBLE WHEN LIVE TRUTH SOURCE IS MISSING) -->
+    <div id="truth-status-banner" role="alert" style="display:none;"></div>
 
     <!-- NON-BLOCKING NANOMACHINE SWARM ABILITY CASTING & ROLLING MU/SIGMA TIMEOUT/BACKOFF HUD -->
     <section id="nanomachine-swarm-hud" aria-label="Nanomachine Swarm Non-Blocking Ability Casting and Statistical Timeout HUD">
@@ -2258,12 +2444,41 @@ __WORKSPACE_LAYOUT_CSS__
     <!-- THE ENCAPSULATED BOXES FOR THE ACTIVE LAYER -->
     <div id="browser-children-list" aria-label="Encapsulated Layer Boxes"></div>
 
+    <!-- CLOSE-UP 3-COLUMN LOCAL LINKS GRAPH VIEW (ANCESTOR SPINE | FOCAL HUB | LOCAL NEIGHBORS & CHILDREN) -->
+    <section id="inline-local-links-stage" aria-label="Close-Up Local Links Graph View">
+      <svg id="local-links-svg-overlay" aria-hidden="true"></svg>
+      <div class="local-links-grid">
+        <div class="local-links-col">
+          <div class="local-links-col-title">↖ Ancestor Spine &amp; Inbound Links</div>
+          <div id="local-links-left-col" style="display:flex;flex-direction:column;gap:0.35rem;"></div>
+        </div>
+        <div class="local-links-focal-card" id="local-links-center-col">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+            <span class="badge" id="local-links-focal-level-badge" style="border-color:var(--cyan);color:var(--cyan);">📦 PROJECT</span>
+            <span class="badge" id="local-links-focal-status-badge" style="border-color:var(--green);color:var(--green);">NOMINAL</span>
+          </div>
+          <h3 id="local-links-focal-title" style="margin:0;font-size:1rem;color:#F8FAFC;">Select a node</h3>
+          <p id="local-links-focal-summary" style="margin:0;font-size:0.76rem;color:var(--muted);"></p>
+          <div>
+            <div style="font-size:0.65rem;font-weight:800;color:var(--amber);margin-bottom:0.25rem;text-transform:uppercase;">7-Level Neighborhood Breakdown (Click to Filter)</div>
+            <div id="local-links-focal-level-stats" class="kg-level-stats-row"></div>
+          </div>
+          <div class="local-links-tech-dock" id="local-links-tech-inspector"></div>
+        </div>
+        <div class="local-links-col">
+          <div class="local-links-col-title">↘ Direct Children &amp; Outbound Links</div>
+          <div id="local-links-right-col" style="display:flex;flex-direction:column;gap:0.35rem;"></div>
+        </div>
+      </div>
+    </section>
+
     <!-- INLINE 2.5D WARCRAFT III / RTS WORLD MAP VIEW -->
     <section id="inline-world-map-stage" aria-label="2.5D RTS Knowledge Graph World Map">
       <div class="inline-wm-toolbar">
         <div style="display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;">
           <select id="inline-wm-layout-mode" aria-label="World Map Grouping">
             <option value="unit_type">Group: By Unit Type</option>
+            <option value="graph_layers">Group: 7-Level Stack (Project → Contract)</option>
             <option value="domain_squads">Group: Domain Squads</option>
             <option value="cloud_3d">Group: 3D Orbital Cloud</option>
           </select>
@@ -2372,6 +2587,9 @@ __WORKSPACE_LAYOUT_CSS__
           <div id="browser-focal-telemetry" style="font-size:0.72rem;color:var(--green);"></div>
 
           <div id="live-metrics-status" role="status" aria-live="polite" style="font-size:0.72rem;color:var(--green);">Telemetry: Live Poll OFF</div>
+
+          <!-- 7-LEVEL SELECTION BREAKDOWN STATS IN MIDDLE RTS UNIT CONSOLE -->
+          <div id="rts-selection-level-stats" class="kg-level-stats-row" aria-label="Selected Unit 7-Level Breakdown"></div>
 
           <!-- 6 CONSISTENT SLOTS AROUND THE OUTSIDE -->
           <div class="slot-grid-6">
@@ -2636,6 +2854,8 @@ __WORKSPACE_LAYOUT_DIALOG__
 
       async loadCatalog() {
         const badge = $('adapter-mode-badge');
+        const truthBanner = $('truth-status-banner');
+        if (truthBanner && truthBanner.style) truthBanner.style.display = 'none';
         if (this.mode === 'STANDALONE_MOCK') {
           this.catalog = STANDALONE_DEMO_DATASET;
           badge.textContent = 'STANDALONE_MOCK';
@@ -2653,17 +2873,38 @@ __WORKSPACE_LAYOUT_DIALOG__
           const scopeParam = this.currentScope ? ('?scope=' + encodeURIComponent(this.currentScope)) : '';
           const res = await fetch((this.apiBase || '') + '/api/v1/graph/catalog' + scopeParam, {cache: 'no-store'});
           const data = await res.json();
-          if (data && Array.isArray(data.nodes)) {
+          if (res.ok && data && Array.isArray(data.nodes)) {
             this.catalog = data;
-            if (this.catalog && this.catalog.ai_invoked === false) {
+            if (this.catalog && this.catalog.truth_mode && this.catalog.nodes.length === 0) {
+              badge.textContent = 'TRUTH_NO_LIVE_DATA';
+              if (truthBanner && truthBanner.style) {
+                truthBanner.style.display = 'block';
+                truthBanner.textContent = '⚠️ Full-Truth Mode Active: ' + String(data.error || 'No live Knowledge Graph nodes returned by backend (synthetic fallback disabled).');
+              }
+            } else if (this.catalog && this.catalog.ai_invoked === false) {
               badge.textContent = '🧠 LIVE BRAIN KG (ZERO-AI) • ' + (this.catalog.scope_id || this.currentScope || 'default') + ' • ' + String(this.catalog.ecosystem_revision || '').slice(0, 14);
+            } else if (this.catalog && this.catalog.truth_mode) {
+              badge.textContent = '✅ FULL-TRUTH KG (' + this.catalog.nodes.length + ' NODES)';
             } else {
               badge.textContent = 'REMOTE_BACKEND_API';
             }
+          } else {
+            throw new Error(String((data && data.error) || ('HTTP ' + res.status)));
           }
         } catch (err) {
-          this.catalog = STANDALONE_DEMO_DATASET;
-          badge.textContent = 'FALLBACK_DEMO';
+          const params = new URLSearchParams((window.location && window.location.search) || '');
+          const allowDemoFallback = !(window.location && window.location.hostname) || params.get('demo') === '1' || params.get('mode') === 'mock';
+          if (allowDemoFallback) {
+            this.catalog = STANDALONE_DEMO_DATASET;
+            badge.textContent = 'FALLBACK_DEMO';
+          } else {
+            this.catalog = {nodes: [], edges: [], rts_currencies: [], truth_mode: true, source: 'live_backend_unreachable', error: String((err && err.message) || 'Backend unreachable')};
+            badge.textContent = 'TRUTH_BACKEND_UNREACHABLE';
+            if (truthBanner && truthBanner.style) {
+              truthBanner.style.display = 'block';
+              truthBanner.textContent = '⚠️ Live Truth Source Unreachable: ' + String((err && err.message) || 'fetch failed') + ' — synthetic demo data is NOT substituted (append ?demo=1 only for offline demo preview).';
+            }
+          }
         }
         this.rebuildFastIndex();
         if (typeof window !== 'undefined' && typeof window.syncInlineWorldMapCatalog === 'function') window.syncInlineWorldMapCatalog();
@@ -2957,6 +3198,13 @@ __WORKSPACE_LAYOUT_DIALOG__
         this.renderConnectionRibbon(targetId);
         this.syncSelectedBoxVisual(targetId);
         syncUnifiedToolDockContext(targetId);
+        if (typeof renderSevenLevelAndTacticalBars === 'function') {
+          const selForStats = (activeCanvasView === 'world_map' && activeWorldMapSelectedIds.length) ? activeWorldMapSelectedIds : [targetId];
+          renderSevenLevelAndTacticalBars(selForStats);
+        }
+        if (typeof renderLocalLinksView === 'function' && activeCanvasView === 'local_links') {
+          renderLocalLinksView(targetId);
+        }
       },
 
       async selectNode(targetId, isBack) {
@@ -3465,45 +3713,56 @@ __WORKSPACE_LAYOUT_DIALOG__
           }
         }
       });
+      const paramsNow = new URLSearchParams((window.location && window.location.search) || '');
+      const isTruthCatalog = Boolean(
+        (SpatialGraphAdapter.catalog && SpatialGraphAdapter.catalog.truth_mode)
+        || (SpatialGraphAdapter.catalog && SpatialGraphAdapter.catalog.ai_invoked === false)
+        || (SpatialGraphAdapter.catalog && SpatialGraphAdapter.catalog.source === 'workspace_truth_harvest')
+        || (SpatialGraphAdapter.catalog && SpatialGraphAdapter.catalog.source === 'truth_source_unavailable')
+        || (SpatialGraphAdapter.catalog && SpatialGraphAdapter.catalog.source === 'live_backend_unreachable')
+      );
+      const injectSubsystemDemo = paramsNow.get('demo') === '1' && !isTruthCatalog;
       const existingIds = new Set(baseNodes.map(n => String(n.id)));
-      SUBSYSTEM_LAYER_NODES.forEach(sn => existingIds.add(sn.id));
-      const realNsLinkMap = {
-        'swarm-nanomachine-fleet': ['swarm-unit-nanobot-4gpu', 'swarm-unit-agy-orchestrator', 'swarm-unit-master-sandbox', 'swarm-unit-argon-planner', 'swarm-unit-swarm-memory', 'k8s/Namespace//dev-envs', 'k8s/Namespace//ai-infra'],
-        'swarm-unit-nanobot-4gpu': ['k8s/Node//nodegamma03', 'k8s/Node//nodebeta02', 'k8s/Namespace//ai-infra', 'k8s/Namespace//dev-envs'],
-        'swarm-unit-agy-orchestrator': ['k8s/Deployment/dev-envs/agy-ai-orchestrator', 'k8s/Deployment/dev-envs/opscryer-suite-dev', 'k8s/Namespace//dev-envs'],
-        'swarm-unit-master-sandbox': ['k8s/Deployment/dev-envs/agy-master-sandbox', 'k8s/Namespace//dev-envs'],
-        'swarm-unit-argon-planner': ['k8s/Deployment/dev-envs/argon-planner', 'kb-gp-002', 'kb-db-001', 'k8s/Namespace//dev-envs'],
-        'swarm-unit-swarm-memory': ['k8s/Deployment/dev-envs/swarm-memory', 'kb-stor-007', 'k8s/Namespace//dev-envs', 'k8s/Namespace//storage-system'],
-        'portal-tactical-deck': ['swarm-nanomachine-fleet', 'k8s/Namespace//security', 'k8s/Namespace//dev-envs', 'kb-sec-004'],
-        'portal-incidents': ['k8s/Namespace//monitoring', 'kb-obs-005'],
-        'portal-capacity': ['k8s/Node//nodegamma03', 'k8s/Node//nodebeta02', 'k8s/Node//nodealpha01', 'k8s/Namespace//ai-infra', 'k8s/Namespace//gpu-operator'],
-        'portal-network': ['k8s/Namespace//iam', 'k8s/Namespace//ingress-nginx', 'kb-iam-003'],
-        'portal-gitops': ['k8s/Namespace//argocd', 'k8s/Namespace//gitlab', 'kb-gitops-009', 'kb-gp-002'],
-        'portal-secops': ['k8s/Namespace//security', 'k8s/Namespace//kyverno', 'kb-sec-004', 'kb-sec-010'],
-        'portal-storage': ['k8s/Namespace//storage-system', 'k8s/Namespace//democratic-csi', 'kb-stor-007'],
-        'portal-kb-docs': ['kb-db-001', 'kb-gp-002', 'kb-iam-003', 'kb-sec-004', 'kb-obs-005', 'kb-game-006', 'kb-stor-007', 'kb-cicd-008', 'kb-gitops-009', 'kb-sec-010'],
-        'portal-games-debug': ['k8s/Namespace//game-servers', 'kb-game-006'],
-        'portal-simulator': ['k8s/Node//nodebeta02', 'k8s/Node//nodegamma03', 'k8s/Namespace//storage-system', 'k8s/Namespace//monitoring']
-      };
-      SUBSYSTEM_LAYER_NODES.forEach(sn => {
-        if (!byId.has(sn.id)) {
-          const extraReal = (realNsLinkMap[sn.id] || []).filter(id => existingIds.has(id));
-          const mergedChildren = [...extraReal, ...sn.drilldown_children.filter(id => existingIds.has(id) && !extraReal.includes(id))];
-          const added = {...sn, drilldown_children: mergedChildren};
-          baseNodes.push(added);
-          byId.set(sn.id, added);
-        }
-      });
+      if (injectSubsystemDemo) {
+        SUBSYSTEM_LAYER_NODES.forEach(sn => existingIds.add(sn.id));
+        const realNsLinkMap = {
+          'swarm-nanomachine-fleet': ['swarm-unit-nanobot-4gpu', 'swarm-unit-agy-orchestrator', 'swarm-unit-master-sandbox', 'swarm-unit-argon-planner', 'swarm-unit-swarm-memory', 'k8s/Namespace//dev-envs', 'k8s/Namespace//ai-infra'],
+          'swarm-unit-nanobot-4gpu': ['k8s/Node//nodegamma03', 'k8s/Node//nodebeta02', 'k8s/Namespace//ai-infra', 'k8s/Namespace//dev-envs'],
+          'swarm-unit-agy-orchestrator': ['k8s/Deployment/dev-envs/agy-ai-orchestrator', 'k8s/Deployment/dev-envs/opscryer-suite-dev', 'k8s/Namespace//dev-envs'],
+          'swarm-unit-master-sandbox': ['k8s/Deployment/dev-envs/agy-master-sandbox', 'k8s/Namespace//dev-envs'],
+          'swarm-unit-argon-planner': ['k8s/Deployment/dev-envs/argon-planner', 'kb-gp-002', 'kb-db-001', 'k8s/Namespace//dev-envs'],
+          'swarm-unit-swarm-memory': ['k8s/Deployment/dev-envs/swarm-memory', 'kb-stor-007', 'k8s/Namespace//dev-envs', 'k8s/Namespace//storage-system'],
+          'portal-tactical-deck': ['swarm-nanomachine-fleet', 'k8s/Namespace//security', 'k8s/Namespace//dev-envs', 'kb-sec-004'],
+          'portal-incidents': ['k8s/Namespace//monitoring', 'kb-obs-005'],
+          'portal-capacity': ['k8s/Node//nodegamma03', 'k8s/Node//nodebeta02', 'k8s/Node//nodealpha01', 'k8s/Namespace//ai-infra', 'k8s/Namespace//gpu-operator'],
+          'portal-network': ['k8s/Namespace//iam', 'k8s/Namespace//ingress-nginx', 'kb-iam-003'],
+          'portal-gitops': ['k8s/Namespace//argocd', 'k8s/Namespace//gitlab', 'kb-gitops-009', 'kb-gp-002'],
+          'portal-secops': ['k8s/Namespace//security', 'k8s/Namespace//kyverno', 'kb-sec-004', 'kb-sec-010'],
+          'portal-storage': ['k8s/Namespace//storage-system', 'k8s/Namespace//democratic-csi', 'kb-stor-007'],
+          'portal-kb-docs': ['kb-db-001', 'kb-gp-002', 'kb-iam-003', 'kb-sec-004', 'kb-obs-005', 'kb-game-006', 'kb-stor-007', 'kb-cicd-008', 'kb-gitops-009', 'kb-sec-010'],
+          'portal-games-debug': ['k8s/Namespace//game-servers', 'kb-game-006'],
+          'portal-simulator': ['k8s/Node//nodebeta02', 'k8s/Node//nodegamma03', 'k8s/Namespace//storage-system', 'k8s/Namespace//monitoring']
+        };
+        SUBSYSTEM_LAYER_NODES.forEach(sn => {
+          if (!byId.has(sn.id)) {
+            const extraReal = (realNsLinkMap[sn.id] || []).filter(id => existingIds.has(id));
+            const mergedChildren = [...extraReal, ...sn.drilldown_children.filter(id => existingIds.has(id) && !extraReal.includes(id))];
+            const added = {...sn, drilldown_children: mergedChildren};
+            baseNodes.push(added);
+            byId.set(sn.id, added);
+          }
+        });
+      }
       baseNodes.forEach(n => {
         n.drilldown_children = (n.drilldown_children || []).filter((cid, idx, arr) => cid !== n.id && byId.has(cid) && arr.indexOf(cid) === idx);
       });
       const explicitRootId = SpatialGraphAdapter.catalog && SpatialGraphAdapter.catalog.root_node_id ? String(SpatialGraphAdapter.catalog.root_node_id) : '';
       const rootNode = (explicitRootId && byId.get(explicitRootId)) || baseNodes.find(n => n.id === 'cluster-home') || baseNodes.find(n => n.id === 'root-company') || baseNodes[0];
       if (rootNode) {
-        if (!rootNode.drilldown_children.includes('swarm-nanomachine-fleet')) {
+        if (byId.has('swarm-nanomachine-fleet') && !rootNode.drilldown_children.includes('swarm-nanomachine-fleet')) {
           rootNode.drilldown_children.unshift('swarm-nanomachine-fleet');
         }
-        if (!rootNode.drilldown_children.includes('hub-opscryer-portals')) {
+        if (byId.has('hub-opscryer-portals') && !rootNode.drilldown_children.includes('hub-opscryer-portals')) {
           rootNode.drilldown_children.unshift('hub-opscryer-portals');
         }
         if (byId.has('meshworks-coordinator') && !rootNode.drilldown_children.includes('meshworks-coordinator')) {
@@ -3513,31 +3772,22 @@ __WORKSPACE_LAYOUT_DIALOG__
           rootNode.drilldown_children.unshift('brain-skills-hub');
         }
       }
-      const liveCurrencies = ((SpatialGraphAdapter.catalog && SpatialGraphAdapter.catalog.rts_currencies) || []).map(c => {
-        if (c.currency_id === 'renovate_failures' && (c.display_value === 'Unavailable' || !(c.dropdown_items || []).length)) {
-          return {...c, available: true, display_value: '0 failing (Synced)', hex_color: '#22C55E', dropdown_items: [
-            {label: 'GitOps Release Cockpit', value: '6/6 Gates Ready', target_id: 'portal-gitops'},
-            {label: 'ns:argocd', value: 'Synced & Healthy', target_id: 'k8s/Namespace//argocd'},
-            {label: 'KB-CICD-008: Golden Path', value: 'Renovate SemVer', target_id: 'kb-cicd-008'}
-          ].filter(i => byId.has(i.target_id))};
-        }
-        if (c.currency_id === 'open_mrs' && (c.display_value === 'Unavailable' || !(c.dropdown_items || []).length)) {
-          return {...c, available: true, display_value: '2-Stage Ready', hex_color: '#38BDF8', dropdown_items: [
-            {label: 'deploy/gitlab', value: 'GitLab CE Ready', target_id: 'k8s/Deployment/gitlab/gitlab'},
-            {label: 'GitOps Release Cockpit', value: '2-Stage Promotion', target_id: 'portal-gitops'},
-            {label: 'KB-GITOPS-009: ArgoCD GitOps', value: 'MR Flow', target_id: 'kb-gitops-009'}
-          ].filter(i => byId.has(i.target_id))};
-        }
-        return c;
-      });
+      /* Full-Truth Policy: preserve backend currency availability verbatim without substituting fake green counts. */
+      const liveCurrencies = (SpatialGraphAdapter.catalog && Array.isArray(SpatialGraphAdapter.catalog.rts_currencies)) ? SpatialGraphAdapter.catalog.rts_currencies : [];
       SpatialGraphAdapter.catalog = {...SpatialGraphAdapter.catalog, nodes: baseNodes, edges: baseEdges, rts_currencies: liveCurrencies};
       SpatialGraphAdapter.rebuildFastIndex();
       const ecoRev = String((SpatialGraphAdapter.catalog && SpatialGraphAdapter.catalog.ecosystem_revision) || '');
       if (ecoRev) lastSeenEcosystemRevision = ecoRev;
       if ($('adapter-mode-badge')) {
-        $('adapter-mode-badge').textContent = 'UNIFIED_CLUSTER_GRAPH (' + baseNodes.length + ' NODES)' + (ecoRev ? (' • ECO ' + ecoRev) : '');
+        const prefix = isTruthCatalog ? 'FULL_TRUTH_GRAPH' : 'UNIFIED_CLUSTER_GRAPH';
+        $('adapter-mode-badge').textContent = prefix + ' (' + baseNodes.length + ' NODES)' + (ecoRev ? (' • ECO ' + ecoRev) : '');
       }
       SpatialGraphAdapter.renderCurrenciesBar();
+      if (!baseNodes.length) {
+        if (typeof renderSevenLevelAndTacticalBars === 'function') renderSevenLevelAndTacticalBars([]);
+        if ($('browser-children-list') && $('browser-children-list').replaceChildren) $('browser-children-list').replaceChildren();
+        return;
+      }
       if (preserveFocus && prevId && byId.has(prevId)) {
         SpatialGraphAdapter.historyStack = prevStack.filter(id => byId.has(id));
         SpatialGraphAdapter.currentId = prevId;
@@ -3938,11 +4188,281 @@ __WORKSPACE_LAYOUT_DIALOG__
       if (k === 'q' || k === 'Q') enterSelectedBoxLayer();
       else if (k === 'w' || k === 'W' || k === 'Escape' || k === 'Backspace') ascendBoxLayer();
     }
+__GRAPH_LAYERS_JS__
 __WORLD_MAP_ENGINE_JS__
+    let activeCanvasView = 'boxes';
+    let activeLevelFilter = null;
+    let activeStatusFilter = null;
+    let activeWorldMapSelectedIds = [];
     let inlineWmActive = false;
     let inlineWmController = null;
     let inlineWmForge = null;
     let lastWmCatalogRef = null;
+
+    function showFilteredNodeHits(titleText, nodeIds) {
+      const bar = $('browser-filter-bar');
+      if (!bar || typeof bar.replaceChildren !== 'function') return;
+      const items = [];
+      const hdr = mk('span');
+      hdr.className = 'subbox-chip';
+      hdr.textContent = titleText + ' (' + nodeIds.length + ')';
+      items.push(hdr);
+      nodeIds.slice(0, 14).forEach(nid => {
+        const n = SpatialGraphAdapter.getNode(nid);
+        if (n) {
+          items.push(SpatialGraphAdapter.makeNodeButton(String(n.label || nid).slice(0, 36), String(n.kind || nid), () => SpatialGraphAdapter.selectNode(nid, false)));
+        }
+      });
+      const clr = mk('button');
+      clr.type = 'button';
+      clr.className = 'node-btn';
+      clr.textContent = '✕ Clear Filter';
+      clr.addEventListener('click', () => {
+        activeLevelFilter = null;
+        activeStatusFilter = null;
+        bar.replaceChildren();
+        if (inlineWmController) {
+          inlineWmController.setLevelFilter(null);
+          inlineWmController.setStatusFilter(null);
+        }
+        renderSevenLevelAndTacticalBars(activeCanvasView === 'world_map' && activeWorldMapSelectedIds.length ? activeWorldMapSelectedIds : [SpatialGraphAdapter.selectedBoxId || SpatialGraphAdapter.currentId]);
+      });
+      items.push(clr);
+      bar.replaceChildren(...items);
+    }
+
+    function applyGraphLevelFilter(levelId, candidateIds) {
+      activeLevelFilter = (activeLevelFilter === levelId) ? null : levelId;
+      if (inlineWmController) inlineWmController.setLevelFilter(activeLevelFilter);
+      if (activeLevelFilter) {
+        const meta = window.OpsCryerGraphLayers && window.OpsCryerGraphLayers.LEVEL_MAP[activeLevelFilter];
+        const ids = Array.isArray(candidateIds) ? candidateIds : [];
+        showFilteredNodeHits((meta ? (meta.icon + ' ' + meta.label) : activeLevelFilter), ids);
+      } else {
+        const bar = $('browser-filter-bar');
+        if (bar && typeof bar.replaceChildren === 'function') bar.replaceChildren();
+      }
+      const selIds = (activeCanvasView === 'world_map' && activeWorldMapSelectedIds.length) ? activeWorldMapSelectedIds : [SpatialGraphAdapter.selectedBoxId || SpatialGraphAdapter.currentId];
+      renderSevenLevelAndTacticalBars(selIds);
+    }
+
+    function applyTacticalStatusFilter(statusId) {
+      activeStatusFilter = (activeStatusFilter === statusId) ? null : statusId;
+      if (inlineWmController) inlineWmController.setStatusFilter(activeStatusFilter);
+      if (activeStatusFilter && window.OpsCryerGraphLayers) {
+        const matches = ((SpatialGraphAdapter.catalog && SpatialGraphAdapter.catalog.nodes) || [])
+          .filter(n => window.OpsCryerGraphLayers.classifyTacticalStatus(n) === activeStatusFilter)
+          .map(n => String(n.id));
+        showFilteredNodeHits('Status: ' + activeStatusFilter.toUpperCase(), matches);
+      } else {
+        const bar = $('browser-filter-bar');
+        if (bar && typeof bar.replaceChildren === 'function') bar.replaceChildren();
+      }
+      const selIds = (activeCanvasView === 'world_map' && activeWorldMapSelectedIds.length) ? activeWorldMapSelectedIds : [SpatialGraphAdapter.selectedBoxId || SpatialGraphAdapter.currentId];
+      renderSevenLevelAndTacticalBars(selIds);
+    }
+
+    function renderSevenLevelAndTacticalBars(selectedIds) {
+      if (!window.OpsCryerGraphLayers) return;
+      const gl = window.OpsCryerGraphLayers;
+      const validSel = (selectedIds || []).filter(Boolean);
+      const analysis = gl.analyzeSelectionLevels(SpatialGraphAdapter.catalog || {nodes: [], edges: []}, validSel);
+
+      const globalBar = $('graph-level-breakdown-bar');
+      if (globalBar && typeof globalBar.replaceChildren === 'function') {
+        const nodes = [];
+        const lbl = mk('strong');
+        lbl.style.color = 'var(--cyan)';
+        lbl.style.fontSize = '0.68rem';
+        lbl.textContent = '7-LEVEL GRAPH:';
+        nodes.push(lbl);
+        gl.GRAPH_LEVELS.forEach(meta => {
+          const entry = analysis.global_breakdown[meta.id] || {count: 0, node_ids: []};
+          const btn = mk('button');
+          btn.type = 'button';
+          btn.className = 'kg-level-stat-pill' + (activeLevelFilter === meta.id ? ' active' : '') + (entry.count === 0 ? ' empty' : '');
+          btn.style.borderColor = entry.count > 0 ? meta.color : '#334155';
+          btn.textContent = meta.icon + ' ' + meta.short_label + ' (' + entry.count + ')';
+          btn.addEventListener('click', () => applyGraphLevelFilter(meta.id, entry.node_ids));
+          nodes.push(btn);
+        });
+        globalBar.replaceChildren(...nodes);
+      }
+
+      const tacBar = $('tactical-6color-ribbon');
+      if (tacBar && typeof tacBar.replaceChildren === 'function') {
+        const pills = [];
+        const tLbl = mk('strong');
+        tLbl.style.color = 'var(--amber)';
+        tLbl.style.fontSize = '0.68rem';
+        tLbl.textContent = 'TACTICAL STATUS:';
+        pills.push(tLbl);
+        const allBtn = mk('button');
+        allBtn.type = 'button';
+        allBtn.className = 'tactical-status-pill' + (!activeStatusFilter ? ' active' : '');
+        allBtn.textContent = 'ALL (' + analysis.total_nodes + ')';
+        allBtn.addEventListener('click', () => applyTacticalStatusFilter(null));
+        pills.push(allBtn);
+        gl.TACTICAL_STATUSES.forEach(st => {
+          const cnt = (analysis.tactical_status_counts && analysis.tactical_status_counts[st.id]) || 0;
+          const b = mk('button');
+          b.type = 'button';
+          b.className = 'tactical-status-pill' + (activeStatusFilter === st.id ? ' active' : '');
+          b.style.borderColor = cnt > 0 ? st.color : '#334155';
+          b.textContent = st.label + ': ' + cnt;
+          b.addEventListener('click', () => applyTacticalStatusFilter(st.id));
+          pills.push(b);
+        });
+        tacBar.replaceChildren(...pills);
+      }
+
+      const rtsStatsEl = $('rts-selection-level-stats');
+      if (rtsStatsEl) {
+        const targetMap = validSel.length ? analysis.selection_breakdown : analysis.global_breakdown;
+        gl.renderLevelStatChips(rtsStatsEl, targetMap, activeLevelFilter, (lvlId, nids) => applyGraphLevelFilter(lvlId, nids));
+      }
+      const localStatsEl = $('local-links-focal-level-stats');
+      if (localStatsEl && activeCanvasView === 'local_links') {
+        gl.renderLevelStatChips(localStatsEl, analysis.selection_breakdown, activeLevelFilter, (lvlId, nids) => applyGraphLevelFilter(lvlId, nids));
+      }
+    }
+
+    function drawLocalLinksSvgConnectors() {
+      const stage = $('inline-local-links-stage');
+      const svg = $('local-links-svg-overlay');
+      const center = $('local-links-center-col');
+      const leftCol = $('local-links-left-col');
+      const rightCol = $('local-links-right-col');
+      if (!stage || !svg || !center || typeof stage.getBoundingClientRect !== 'function' || typeof document.createElementNS !== 'function') return;
+      const sr = stage.getBoundingClientRect();
+      const cr = center.getBoundingClientRect();
+      if (!sr.width || !cr.width) return;
+      if (typeof svg.replaceChildren === 'function') svg.replaceChildren();
+      const addCurve = (x1, y1, x2, y2, stroke) => {
+        const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        const mx = (x1 + x2) * 0.5;
+        p.setAttribute('d', 'M ' + x1 + ' ' + y1 + ' C ' + mx + ' ' + y1 + ', ' + mx + ' ' + y2 + ', ' + x2 + ' ' + y2);
+        p.setAttribute('fill', 'none');
+        p.setAttribute('stroke', stroke);
+        p.setAttribute('stroke-width', '1.6');
+        p.setAttribute('stroke-opacity', '0.55');
+        svg.appendChild(p);
+      };
+      const cLeftX = cr.left - sr.left;
+      const cRightX = cr.right - sr.left;
+      const cMidY = (cr.top + cr.bottom) * 0.5 - sr.top;
+      if (leftCol && leftCol.children) {
+        Array.from(leftCol.children).slice(0, 12).forEach(el => {
+          if (typeof el.getBoundingClientRect !== 'function') return;
+          const r = el.getBoundingClientRect();
+          addCurve(r.right - sr.left, (r.top + r.bottom) * 0.5 - sr.top, cLeftX, cMidY, '#38BDF8');
+        });
+      }
+      if (rightCol && rightCol.children) {
+        Array.from(rightCol.children).slice(0, 14).forEach(el => {
+          if (typeof el.getBoundingClientRect !== 'function') return;
+          const r = el.getBoundingClientRect();
+          addCurve(cRightX, cMidY, r.left - sr.left, (r.top + r.bottom) * 0.5 - sr.top, '#22C55E');
+        });
+      }
+    }
+
+    function renderLocalLinksView(targetId) {
+      const node = SpatialGraphAdapter.getNode(targetId || SpatialGraphAdapter.selectedBoxId || SpatialGraphAdapter.currentId);
+      const leftCol = $('local-links-left-col');
+      const rightCol = $('local-links-right-col');
+      const techDock = $('local-links-tech-inspector');
+      if (!node || !leftCol || !rightCol) return;
+      const gl = window.OpsCryerGraphLayers;
+      const lvlId = gl ? gl.classifyNodeGraphLevel(node) : 'feature';
+      const lvlMeta = (gl && gl.LEVEL_MAP[lvlId]) || {icon: '✨', label: 'Feature', color: '#38BDF8'};
+      const stId = gl ? gl.classifyTacticalStatus(node) : 'green';
+
+      if ($('local-links-focal-level-badge')) {
+        $('local-links-focal-level-badge').textContent = lvlMeta.icon + ' ' + lvlMeta.label.toUpperCase();
+        $('local-links-focal-level-badge').style.borderColor = lvlMeta.color;
+        $('local-links-focal-level-badge').style.color = lvlMeta.color;
+      }
+      if ($('local-links-focal-status-badge')) {
+        $('local-links-focal-status-badge').textContent = 'STATUS: ' + stId.toUpperCase();
+      }
+      if ($('local-links-focal-title')) $('local-links-focal-title').textContent = String(node.label || node.id);
+      if ($('local-links-focal-summary')) $('local-links-focal-summary').textContent = String(node.summary || 'No summary supplied by live source.');
+
+      const leftItems = [];
+      const seenLeft = new Set();
+      (SpatialGraphAdapter.historyStack || []).forEach((aid, idx) => {
+        if (seenLeft.has(aid)) return;
+        seenLeft.add(aid);
+        const an = SpatialGraphAdapter.getNode(aid) || {id: aid, label: aid};
+        leftItems.push(SpatialGraphAdapter.makeNodeButton('⬆ L' + idx + ': ' + String(an.label || aid).slice(0, 34), 'ancestor', () => travelToAncestor(idx)));
+      });
+      ((SpatialGraphAdapter.inboundMap && SpatialGraphAdapter.inboundMap.get(String(node.id))) || []).slice(0, 12).forEach(edge => {
+        if (seenLeft.has(edge.source)) return;
+        seenLeft.add(edge.source);
+        const sn = SpatialGraphAdapter.getNode(edge.source) || {id: edge.source, label: edge.source};
+        const sl = gl ? gl.LEVEL_MAP[gl.classifyNodeGraphLevel(sn)] : null;
+        leftItems.push(SpatialGraphAdapter.makeNodeButton((sl ? sl.icon + ' ' : '⬅ ') + String(sn.label || edge.source).slice(0, 34), String(edge.relation || 'inbound'), () => SpatialGraphAdapter.selectNode(edge.source, false)));
+      });
+      if (!leftItems.length) leftItems.push(SpatialGraphAdapter.makeNote('Root / No upstream links', 'var(--muted)'));
+      leftCol.replaceChildren(...leftItems);
+
+      const rightItems = [];
+      const seenRight = new Set();
+      (node.drilldown_children || []).slice(0, 16).forEach(cid => {
+        if (seenRight.has(cid)) return;
+        seenRight.add(cid);
+        const cn = SpatialGraphAdapter.getNode(cid) || {id: cid, label: cid};
+        const cl = gl ? gl.LEVEL_MAP[gl.classifyNodeGraphLevel(cn)] : null;
+        rightItems.push(SpatialGraphAdapter.makeNodeButton((cl ? cl.icon + ' ' : '↘ ') + String(cn.label || cid).slice(0, 36), 'child • ' + (cl ? cl.short_label : 'node'), () => SpatialGraphAdapter.selectNode(cid, false)));
+      });
+      ((SpatialGraphAdapter.outboundMap && SpatialGraphAdapter.outboundMap.get(String(node.id))) || []).slice(0, 16).forEach(edge => {
+        if (seenRight.has(edge.target)) return;
+        seenRight.add(edge.target);
+        const tn = SpatialGraphAdapter.getNode(edge.target) || {id: edge.target, label: edge.target};
+        const tl = gl ? gl.LEVEL_MAP[gl.classifyNodeGraphLevel(tn)] : null;
+        rightItems.push(SpatialGraphAdapter.makeNodeButton((tl ? tl.icon + ' ' : '➡ ') + String(tn.label || edge.target).slice(0, 36), String(edge.relation || 'outbound'), () => SpatialGraphAdapter.selectNode(edge.target, false)));
+      });
+      if (!rightItems.length) rightItems.push(SpatialGraphAdapter.makeNote('Leaf node — no downstream local links', 'var(--muted)'));
+      rightCol.replaceChildren(...rightItems);
+
+      if (techDock && typeof techDock.replaceChildren === 'function') {
+        const boxes = [];
+        const makeTechBox = (heading, detail, actionLabel, url) => {
+          const box = mk('div');
+          box.className = 'local-links-tech-box';
+          const h = mk('div');
+          h.style.color = 'var(--cyan)';
+          h.style.fontWeight = '800';
+          h.textContent = heading;
+          const d = mk('div');
+          d.style.color = 'var(--muted)';
+          d.style.margin = '0.15rem 0';
+          d.textContent = detail;
+          box.appendChild(h);
+          box.appendChild(d);
+          if (url) {
+            box.appendChild(SpatialGraphAdapter.makeNodeButton(actionLabel, String(url).slice(0, 42), () => openUrlOrPortal(String(url))));
+          }
+          return box;
+        };
+        boxes.push(makeTechBox('📦 Source & Identity', 'ID: ' + String(node.id) + (node.source_path ? (' • ' + node.source_path) : ''), '↗ Open Primary Link', node.primary_url || ''));
+        boxes.push(makeTechBox('🔗 Connected Neighbors', 'Inbound: ' + ((SpatialGraphAdapter.inboundMap.get(String(node.id)) || []).length) + ' • Outbound: ' + ((SpatialGraphAdapter.outboundMap.get(String(node.id)) || []).length) + ' • Children: ' + ((node.drilldown_children || []).length), '', ''));
+        const cpUrls = Array.isArray(node.control_plane_urls) ? node.control_plane_urls : [];
+        if (cpUrls.length && cpUrls[0] && cpUrls[0].url) {
+          boxes.push(makeTechBox('🚀 Control Plane / Telemetry', String(cpUrls[0].system || 'control_plane'), '↗ ' + String(cpUrls[0].label || 'Open'), String(cpUrls[0].url)));
+        } else {
+          boxes.push(makeTechBox('📜 Architectural Level', lvlMeta.icon + ' ' + lvlMeta.label + ' • Domain: ' + String(node.domain || 'graph'), '', ''));
+        }
+        techDock.replaceChildren(...boxes);
+      }
+
+      if (gl) {
+        const analysis = gl.analyzeSelectionLevels(SpatialGraphAdapter.catalog || {nodes: [], edges: []}, [node.id]);
+        gl.renderLevelStatChips($('local-links-focal-level-stats'), analysis.selection_breakdown, activeLevelFilter, (lid, nids) => applyGraphLevelFilter(lid, nids));
+      }
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(drawLocalLinksSvgConnectors);
+    }
 
     function syncInlineWorldMapCatalog() {
       if (inlineWmController && SpatialGraphAdapter.catalog && lastWmCatalogRef !== SpatialGraphAdapter.catalog) {
@@ -3965,8 +4485,11 @@ __WORLD_MAP_ENGINE_JS__
         },
         getCurrentCatalog: () => SpatialGraphAdapter.catalog,
         onSelectionChange: (selectedIds, primaryId) => {
+          activeWorldMapSelectedIds = Array.isArray(selectedIds) ? selectedIds.slice() : [];
           if (primaryId && SpatialGraphAdapter.getNode(primaryId)) {
             SpatialGraphAdapter.inspectObjectInOuterFrame(primaryId);
+          } else {
+            renderSevenLevelAndTacticalBars(activeWorldMapSelectedIds);
           }
         }
       });
@@ -4014,26 +4537,45 @@ __WORLD_MAP_ENGINE_JS__
       return inlineWmController;
     }
 
-    function toggleWorldMapView(forceState) {
-      const next = typeof forceState === 'boolean' ? forceState : !inlineWmActive;
-      inlineWmActive = next;
+    function setWorkspaceCanvasView(viewName) {
+      const normalized = (viewName === 'world_map' || viewName === 'local_links') ? viewName : 'boxes';
+      activeCanvasView = normalized;
+      inlineWmActive = (normalized === 'world_map');
       const boxList = $('browser-children-list');
+      const localStage = $('inline-local-links-stage');
       const wmStage = $('inline-world-map-stage');
       const blips = $('rts-minimap-blips');
       const wmMini = $('inline-wm-minimap');
-      const btn = $('toggle-world-map-btn');
-      if (boxList && boxList.style) boxList.style.display = next ? 'none' : '';
-      if (wmStage && wmStage.style) wmStage.style.display = next ? 'flex' : 'none';
-      if (blips && blips.style) blips.style.display = next ? 'none' : 'flex';
-      if (wmMini && wmMini.style) wmMini.style.display = next ? 'block' : 'none';
-      if (btn) btn.textContent = next ? '📦 Layer Boxes View' : '🗺️ 2.5D World Map View';
-      const ctrl = next ? ensureInlineWorldMapController() : inlineWmController;
-      if (next && ctrl) {
+      if (boxList && boxList.style) boxList.style.display = (normalized === 'boxes') ? '' : 'none';
+      if (localStage && localStage.style) localStage.style.display = (normalized === 'local_links') ? 'block' : 'none';
+      if (wmStage && wmStage.style) wmStage.style.display = (normalized === 'world_map') ? 'flex' : 'none';
+      if (blips && blips.style) blips.style.display = (normalized === 'world_map') ? 'none' : 'flex';
+      if (wmMini && wmMini.style) wmMini.style.display = (normalized === 'world_map') ? 'block' : 'none';
+      const toggleActive = (id, isOn) => {
+        const el = $(id);
+        if (el && el.classList && el.classList.toggle) el.classList.toggle('active', isOn);
+      };
+      toggleActive('view-local-links-btn', normalized === 'local_links');
+      toggleActive('view-layer-boxes-btn', normalized === 'boxes');
+      toggleActive('toggle-world-map-btn', normalized === 'world_map');
+      const ctrl = inlineWmActive ? ensureInlineWorldMapController() : inlineWmController;
+      if (inlineWmActive && ctrl) {
         syncInlineWorldMapCatalog();
+        if (activeLevelFilter) ctrl.setLevelFilter(activeLevelFilter);
+        if (activeStatusFilter) ctrl.setStatusFilter(activeStatusFilter);
         ctrl.startLoop();
       } else if (ctrl) {
         ctrl.stopLoop();
       }
+      if (normalized === 'local_links') {
+        renderLocalLinksView(SpatialGraphAdapter.selectedBoxId || SpatialGraphAdapter.currentId);
+      }
+      return activeCanvasView;
+    }
+
+    function toggleWorldMapView(forceState) {
+      const next = typeof forceState === 'boolean' ? forceState : !inlineWmActive;
+      setWorkspaceCanvasView(next ? 'world_map' : 'boxes');
       return inlineWmActive;
     }
 
@@ -4133,7 +4675,10 @@ __WORKSPACE_LAYOUT_JS__
 
     window.refreshSwarmC2Panel = refreshSwarmC2Panel;
     window.syncInlineWorldMapCatalog = syncInlineWorldMapCatalog;
+    window.setWorkspaceCanvasView = setWorkspaceCanvasView;
     window.toggleWorldMapView = toggleWorldMapView;
+    window.renderLocalLinksView = renderLocalLinksView;
+    window.renderSevenLevelAndTacticalBars = renderSevenLevelAndTacticalBars;
     SpatialGraphAdapter.init();
     window.SpatialGraphAdapter = SpatialGraphAdapter;
     if (typeof window !== 'undefined' && window.OpsCryerWorkspaceLayout) {
@@ -4141,8 +4686,8 @@ __WORKSPACE_LAYOUT_JS__
         footerId: 'rts-bottom-perimeter-console',
         pageMode: 'browser',
         bindKeydown: false,
-        getActiveView: () => (inlineWmActive ? 'world_map' : 'boxes'),
-        setActiveView: v => toggleWorldMapView(v === 'world_map'),
+        getActiveView: () => activeCanvasView,
+        setActiveView: v => setWorkspaceCanvasView(v),
         onLayoutChange: st => {
           if (st && st.panels && st.panels.swarm_c2) refreshSwarmC2Panel();
         }
@@ -4153,6 +4698,7 @@ __WORKSPACE_LAYOUT_JS__
 </body>
 </html>
 """
+    from graph_layers import build_graph_layers_js
     from world_map_engine import build_world_map_engine_js
     from workspace_layout import (
         build_workspace_layout_css,
@@ -4160,6 +4706,7 @@ __WORKSPACE_LAYOUT_JS__
         build_workspace_layout_js,
     )
 
+    graph_layers_js = build_graph_layers_js().replace("</", "<\\/")
     world_map_js = build_world_map_engine_js().replace("</", "<\\/")
     workspace_layout_css = build_workspace_layout_css()
     workspace_layout_dialog = build_workspace_layout_dialog_html(include_view_switcher=True)
@@ -4167,6 +4714,7 @@ __WORKSPACE_LAYOUT_JS__
     html = (
         html.replace("__WORKSPACE_LAYOUT_CSS__", workspace_layout_css)
         .replace("__WORKSPACE_LAYOUT_DIALOG__", workspace_layout_dialog)
+        .replace("__GRAPH_LAYERS_JS__", graph_layers_js)
         .replace("__WORLD_MAP_ENGINE_JS__", world_map_js)
         .replace("__WORKSPACE_LAYOUT_JS__", workspace_layout_js)
     )
@@ -4417,6 +4965,22 @@ def _build_unified_gateway_catalog(*, include_ecosystem: bool) -> dict[str, Any]
             return _apply_optional_ecosystem_overlay(merged)
         return merged
 
+    if _is_truth_mode_enabled():
+        truth_ws = _get_truth_workspace_dir()
+        if truth_ws is not None:
+            from graph_layers import harvest_workspace_truth_graph
+
+            merged = harvest_workspace_truth_graph(truth_ws)
+            return _apply_optional_ecosystem_overlay(merged) if include_ecosystem else merged
+        if DEFAULT_CATALOG_PATH.is_file():
+            disk_catalog = json.loads(DEFAULT_CATALOG_PATH.read_text(encoding="utf-8"))
+            if isinstance(disk_catalog, dict) and disk_catalog.get("example") is False:
+                disk_catalog["truth_mode"] = True
+                return _apply_optional_ecosystem_overlay(disk_catalog) if include_ecosystem else disk_catalog
+        return _build_empty_truth_catalog(
+            "No live truth source configured (set OPSCRYER_BRAIN_API_URL, OPSCRYER_GRAPH_FILE, or OPSCRYER_TRUTH_WORKSPACE)"
+        )
+
     cluster_catalog = (
         json.loads(DEFAULT_CATALOG_PATH.read_text(encoding="utf-8"))
         if DEFAULT_CATALOG_PATH.is_file()
@@ -4515,6 +5079,8 @@ def _build_frontend_handler(default_api_base: str = "",
         def _get_unified_catalog(cls, *, include_ecosystem: bool) -> dict[str, Any]:
             cache_sig = (
                 "_ON_" if include_ecosystem else "_OFF_",
+                "_TRUTH_" if _is_truth_mode_enabled() else "_STD_",
+                str(_get_truth_workspace_dir() or ""),
                 _ecosystem_mtime_signature() if include_ecosystem else (),
                 _external_graph_mtime_signature(),
             )
@@ -4908,8 +5474,21 @@ def _build_frontend_handler(default_api_base: str = "",
 
                     if url.query:
                         raise ValueError("Invalid query parameters")
-                    overlay_on = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
-                    wm_catalog = deepcopy(self._get_unified_catalog(include_ecosystem=overlay_on))
+                    brain_url = _get_brain_api_url()
+                    wm_catalog: dict[str, Any] | None = None
+                    if brain_url:
+                        st_b, brain_payload = _proxy_brain_json_request(
+                            brain_url, "/api/v1/opscryer/graph?live=0"
+                        )
+                        if st_b == 200 and isinstance(brain_payload, dict) and isinstance(brain_payload.get("nodes"), list):
+                            wm_catalog = brain_payload
+                        elif _is_truth_mode_enabled():
+                            wm_catalog = _build_empty_truth_catalog(
+                                str((brain_payload or {}).get("error") or f"Brain API returned HTTP {st_b}")
+                            )
+                    if wm_catalog is None:
+                        overlay_on = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
+                        wm_catalog = deepcopy(self._get_unified_catalog(include_ecosystem=overlay_on))
                     self._send_bytes(200, render_world_map_html(catalog=wm_catalog).encode("utf-8"),
                                      "text/html; charset=utf-8")
                     return
@@ -5007,6 +5586,7 @@ def _build_frontend_handler(default_api_base: str = "",
                     "/api/v1/flight-recorder/replay": set(),
                     "/api/v1/world-map/layout": {"scope", "mode", "nodes"},
                     "/api/v1/world-map/unit-types": set(),
+                    "/api/v1/graph/levels": {"node_ids", "scope"},
                     "/api/v1/workspace/config": set(),
                     "/api/v1/swarm/c2-summary": set(),
                 }
@@ -5052,6 +5632,36 @@ def _build_frontend_handler(default_api_base: str = "",
                         swarm_c2_enabled=bool(_get_swarm_api_url()),
                         telemetry_api_enabled=bool(_get_telemetry_api_url()),
                     )
+                    payload["integrations"]["truth_mode"] = _is_truth_mode_enabled()
+                elif url.path == "/api/v1/graph/levels":
+                    from graph_layers import analyze_selection_graph_levels
+
+                    scope_val = query.get("scope", [""])[0]
+                    if "scope" in query and not re.match(r"^[a-zA-Z0-9_.-]{1,64}$", scope_val):
+                        raise ValueError("Invalid query parameters")
+                    raw_ids = query.get("node_ids", [""])[0]
+                    selected_ids: list[str] = []
+                    if raw_ids:
+                        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_ids) or len(raw_ids) > 4096:
+                            raise ValueError("Invalid query parameters")
+                        selected_ids = [item.strip() for item in raw_ids.split(",") if item.strip()][:100]
+                    brain_url = _get_brain_api_url()
+                    if brain_url:
+                        qs_parts = ["live=0"]
+                        if scope_val:
+                            qs_parts.insert(0, f"scope={urllib.parse.quote(scope_val)}")
+                        st_b, brain_payload = _proxy_brain_json_request(
+                            brain_url, f"/api/v1/opscryer/graph?{'&'.join(qs_parts)}"
+                        )
+                        if st_b >= 400 or not isinstance(brain_payload, dict) or not isinstance(brain_payload.get("nodes"), list):
+                            err_body = brain_payload if isinstance(brain_payload, dict) else {"error": "Brain API unavailable"}
+                            self._send_json(st_b if st_b >= 400 else 503, err_body)
+                            return
+                        lvl_catalog = brain_payload
+                    else:
+                        overlay_on = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
+                        lvl_catalog = deepcopy(self._get_unified_catalog(include_ecosystem=overlay_on))
+                    payload = analyze_selection_graph_levels(lvl_catalog, selected_ids=selected_ids)
                 elif url.path == "/api/v1/swarm/c2-summary":
                     swarm_url = _get_swarm_api_url()
                     if not swarm_url:
@@ -5170,8 +5780,9 @@ def _build_frontend_handler(default_api_base: str = "",
 
                     overlay_on = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
                     ext_graph_active = resolve_external_graph_path() is not None
-                    # Serve the unified gateway catalog whenever an external graph file is mounted or offline ecosystem overlay is enabled.
-                    if ext_graph_active or (overlay_on and query.get("live", ["0"])[0] != "1"):
+                    truth_mode_on = _is_truth_mode_enabled()
+                    # Serve truth-only or external/unified catalog whenever truth mode, external graph, or offline overlay is active.
+                    if truth_mode_on or ext_graph_active or (overlay_on and query.get("live", ["0"])[0] != "1"):
                         payload = deepcopy(self._get_unified_catalog(include_ecosystem=overlay_on))
                     else:
                         payload = (json.loads(DEFAULT_CATALOG_PATH.read_text(encoding="utf-8"))
@@ -5191,8 +5802,8 @@ def _build_frontend_handler(default_api_base: str = "",
                                     key: value for key, value in by_id[node["id"]].items()
                                     if key not in {"node_id", "name"}}
                     else:
-                        # Preserve custom currencies supplied by a mounted external graph file when non-empty.
-                        if not (ext_graph_active and isinstance(payload.get("rts_currencies"), list) and payload["rts_currencies"]):
+                        # Preserve currencies supplied by a mounted external graph or truth-mode catalog when non-empty.
+                        if not ((truth_mode_on or ext_graph_active) and isinstance(payload.get("rts_currencies"), list) and payload["rts_currencies"]):
                             payload["rts_currencies"] = build_enriched_live_currencies()
                     if overlay_on and query.get("live", ["0"])[0] == "1":
                         payload = _apply_optional_ecosystem_overlay(payload)

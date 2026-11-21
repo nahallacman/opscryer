@@ -49,6 +49,18 @@ LAYOUT_PANELS: tuple[dict[str, str], ...] = (
         "description": "Inbound and outbound dependency jump chips for the active focal node.",
     },
     {
+        "id": "level_breakdown",
+        "label": "7-Level Graph Breakdown Bar",
+        "group": "top_rows",
+        "description": "Project, Feature, Include/Dependency, Requirement, Test, Deployment & Contract filter pills.",
+    },
+    {
+        "id": "tactical_ribbon",
+        "label": "6-Color Tactical Status Ribbon",
+        "group": "top_rows",
+        "description": "Real-signal status filter ribbon (Critical, Degraded, Pending, Locked, Warning, Nominal).",
+    },
+    {
         "id": "bottom_console",
         "label": "Entire Bottom RTS Console",
         "group": "bottom_console",
@@ -100,6 +112,8 @@ LAYOUT_PRESETS: dict[str, dict[str, Any]] = {
             "fast_finder": True,
             "layer_ribbon": True,
             "connection_ribbon": True,
+            "level_breakdown": True,
+            "tactical_ribbon": True,
             "bottom_console": True,
             "minimap": True,
             "unit_console": True,
@@ -119,6 +133,8 @@ LAYOUT_PRESETS: dict[str, dict[str, Any]] = {
             "fast_finder": False,
             "layer_ribbon": True,
             "connection_ribbon": False,
+            "level_breakdown": False,
+            "tactical_ribbon": False,
             "bottom_console": True,
             "minimap": True,
             "unit_console": True,
@@ -138,6 +154,8 @@ LAYOUT_PRESETS: dict[str, dict[str, Any]] = {
             "fast_finder": False,
             "layer_ribbon": False,
             "connection_ribbon": False,
+            "level_breakdown": False,
+            "tactical_ribbon": False,
             "bottom_console": False,
             "minimap": False,
             "unit_console": False,
@@ -157,6 +175,8 @@ LAYOUT_PRESETS: dict[str, dict[str, Any]] = {
             "fast_finder": True,
             "layer_ribbon": True,
             "connection_ribbon": True,
+            "level_breakdown": True,
+            "tactical_ribbon": True,
             "bottom_console": True,
             "minimap": False,
             "unit_console": True,
@@ -230,6 +250,8 @@ def build_workspace_layout_css() -> str:
     body[data-panel-fast-finder="off"] #fast-ops-finder-bar { display: none !important; }
     body[data-panel-layer-ribbon="off"] .layer-nav-ribbon { display: none !important; }
     body[data-panel-connection-ribbon="off"] #rts-connection-ribbon { display: none !important; }
+    body[data-panel-level-breakdown="off"] #graph-level-breakdown-bar { display: none !important; }
+    body[data-panel-tactical-ribbon="off"] #tactical-6color-ribbon { display: none !important; }
     body[data-panel-bottom-console="off"] footer#rts-bottom-perimeter-console,
     body[data-panel-bottom-console="off"] footer.wm-console { display: none !important; }
     body[data-panel-minimap="off"] #rts-minimap-box,
@@ -359,7 +381,8 @@ def build_workspace_layout_dialog_html(*, include_view_switcher: bool = True) ->
     <div>
       <div class="wl-section-title">Workspace Canvas Mode</div>
       <div class="wl-preset-row">
-        <button type="button" id="wl-view-boxes-btn" data-wl-view="boxes">📦 Layer Boxes (RTS Encapsulation)</button>
+        <button type="button" id="wl-view-locallinks-btn" data-wl-view="local_links">🔗 Local Links (Close-Up Graph)</button>
+        <button type="button" id="wl-view-boxes-btn" data-wl-view="boxes">📦 Layer Boxes (Viewport Zoom)</button>
         <button type="button" id="wl-view-worldmap-btn" data-wl-view="world_map">🗺️ 2.5D / 3D World Map</button>
       </div>
     </div>"""
@@ -494,7 +517,11 @@ def build_workspace_layout_js() -> str:
       });
     }
     const viewParam = String(params.get('view') || '').trim().toLowerCase();
-    const initialView = (viewParam === 'world_map' || viewParam === 'world-map') ? 'world_map' : (viewParam === 'boxes' ? 'boxes' : null);
+    const initialView = (viewParam === 'world_map' || viewParam === 'world-map')
+      ? 'world_map'
+      : ((viewParam === 'local_links' || viewParam === 'local-links' || viewParam === 'links')
+        ? 'local_links'
+        : (viewParam === 'boxes' || viewParam === 'viewport' ? 'boxes' : null));
 
     return {preset: presetId, panels: panels, inIframe: Boolean(inIframe), source: source, initialView: initialView};
   }
@@ -536,7 +563,7 @@ def build_workspace_layout_js() -> str:
         if (hidden.length) u.searchParams.set('hide', hidden.join(','));
         if (shownExtra.length) u.searchParams.set('show', shownExtra.join(','));
       }
-      if (activeView === 'world_map' || activeView === 'boxes') {
+      if (activeView === 'world_map' || activeView === 'boxes' || activeView === 'local_links') {
         u.searchParams.set('view', activeView);
       }
       return originPath.startsWith('http://') || originPath.startsWith('https://')
@@ -708,8 +735,12 @@ def build_workspace_layout_js() -> str:
           if (stMsg) stMsg.textContent = url;
         };
       }
+      const localBtn = document.getElementById('wl-view-locallinks-btn');
       const boxBtn = document.getElementById('wl-view-boxes-btn');
       const wmBtn = document.getElementById('wl-view-worldmap-btn');
+      if (localBtn && typeof cfg.setActiveView === 'function') {
+        localBtn.onclick = () => { cfg.setActiveView('local_links'); };
+      }
       if (boxBtn && typeof cfg.setActiveView === 'function') {
         boxBtn.onclick = () => { cfg.setActiveView('boxes'); };
       }
