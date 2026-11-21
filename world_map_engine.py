@@ -2207,6 +2207,15 @@ def render_world_map_html(
     ).replace("</", "<\\/")
     safe_api_base = json.dumps(str(default_api_base or "")).replace("</", "<\\/")
     engine_js = build_world_map_engine_js().replace("</", "<\\/")
+    from workspace_layout import (
+        build_workspace_layout_css,
+        build_workspace_layout_dialog_html,
+        build_workspace_layout_js,
+    )
+
+    layout_css = build_workspace_layout_css()
+    layout_dialog_html = build_workspace_layout_dialog_html(include_view_switcher=False)
+    layout_js = build_workspace_layout_js().replace("</", "<\\/")
 
     html = r"""<!DOCTYPE html>
 <html lang="en">
@@ -2368,6 +2377,7 @@ def render_world_map_html(
       overflow: hidden;
       overscroll-behavior: contain;
     }
+__WORKSPACE_LAYOUT_CSS__
   </style>
 </head>
 <body>
@@ -2414,22 +2424,22 @@ def render_world_map_html(
     </div>
   </section>
 
-  <footer class="wm-console">
-    <section class="wm-box">
+  <footer class="wm-console" id="wm-footer-console">
+    <section class="wm-box" id="wm-minimap-box">
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <strong style="font-size:0.68rem;color:var(--amber);">TRAPEZOIDAL MINIMAP</strong>
         <span style="font-size:0.63rem;color:var(--muted);">Click / Drag Pan</span>
       </div>
       <canvas id="wm-minimap" width="220" height="105"></canvas>
     </section>
-    <section class="wm-box">
+    <section class="wm-box" id="wm-squad-box">
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <strong style="font-size:0.68rem;color:var(--cyan);">SELECTED SQUAD / UNIT PORTRAITS</strong>
         <span style="font-size:0.63rem;color:var(--muted);">[Tab] Cycle Subgroup • Ctrl+1..9 Group</span>
       </div>
       <div id="wm-group-grid"></div>
     </section>
-    <section class="wm-box">
+    <section class="wm-box" id="wm-cmd-box">
       <strong style="font-size:0.68rem;color:var(--amber);">TACTICAL GROUP COMMANDS</strong>
       <div class="wm-cmd-grid">
         <button type="button" id="wm-cmd-focus"><strong>[F] Focus</strong></button>
@@ -2480,9 +2490,11 @@ def render_world_map_html(
     </div>
     <div id="wm-forge-error" role="status" style="font-size:0.72rem;color:var(--amber);"></div>
   </dialog>
+__WORKSPACE_LAYOUT_DIALOG__
 
   <script>
 __ENGINE_JS__
+__WORKSPACE_LAYOUT_JS__
 (function() {
   const BOOT = __INITIAL_JSON__;
   const API_BASE = __API_BASE__;
@@ -2562,6 +2574,12 @@ __ENGINE_JS__
     });
   }
   window.worldMapController = ctrl;
+  if (window.OpsCryerWorkspaceLayout) {
+    window.workspaceLayoutController = window.OpsCryerWorkspaceLayout.createWorkspaceLayoutController({
+      footerId: 'wm-footer-console',
+      pageMode: 'world_map'
+    });
+  }
 })();
   </script>
 </body>
@@ -2569,6 +2587,9 @@ __ENGINE_JS__
 """
     rendered = (
         html.replace("__ENGINE_JS__", engine_js)
+        .replace("__WORKSPACE_LAYOUT_CSS__", layout_css)
+        .replace("__WORKSPACE_LAYOUT_DIALOG__", layout_dialog_html)
+        .replace("__WORKSPACE_LAYOUT_JS__", layout_js)
         .replace("__INITIAL_JSON__", initial_json)
         .replace("__API_BASE__", safe_api_base)
     )

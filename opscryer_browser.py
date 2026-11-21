@@ -711,15 +711,16 @@ def _is_blocked_brain_ip(host_only: str) -> bool:
     )
 
 
-def _get_brain_api_url() -> str:
-    """Dynamically read and validate OPSCRYER_BRAIN_API_URL against SSRF/IMDS/credential smuggling."""
-    raw = os.environ.get("OPSCRYER_BRAIN_API_URL", "").strip().rstrip("/")
+def _get_validated_upstream_url(env_var: str) -> str:
+    """Dynamically read and validate an upstream API base URL against SSRF/IMDS/credential smuggling."""
+    raw = os.environ.get(env_var, "").strip().rstrip("/")
     if not raw or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw):
         return ""
     try:
         parsed = urlsplit(raw)
     except ValueError:
         return ""
+    # Reject non-HTTP(S) schemes, missing host, embedded credentials, query strings, or fragments
     if (
         parsed.scheme.lower() not in {"http", "https"}
         or not parsed.netloc
@@ -738,6 +739,21 @@ def _get_brain_api_url() -> str:
     return raw
 
 
+def _get_brain_api_url() -> str:
+    """Dynamically read and validate OPSCRYER_BRAIN_API_URL against SSRF/IMDS/credential smuggling."""
+    return _get_validated_upstream_url("OPSCRYER_BRAIN_API_URL")
+
+
+def _get_swarm_api_url() -> str:
+    """Dynamically read and validate optional OPSCRYER_SWARM_API_URL (headless swarm-memory/C2 backend)."""
+    return _get_validated_upstream_url("OPSCRYER_SWARM_API_URL")
+
+
+def _get_telemetry_api_url() -> str:
+    """Dynamically read and validate optional OPSCRYER_TELEMETRY_API_URL (read-only cluster telemetry backend)."""
+    return _get_validated_upstream_url("OPSCRYER_TELEMETRY_API_URL")
+
+
 def _get_brain_proxy_timeout() -> float:
     """Configurable upstream timeout for Brain Live API proxy calls (default 15s)."""
     try:
@@ -753,14 +769,15 @@ def _proxy_brain_json_request(
     method: str = "GET",
     body_bytes: bytes | None = None,
     timeout_s: float | None = None,
+    include_brain_token: bool = True,
 ) -> tuple[int, dict[str, Any]]:
-    """Forward a bounded no-redirect JSON request to Central Brain with optional Bearer auth."""
+    """Forward a bounded no-redirect JSON request to Central Brain or another validated local backend."""
     if not brain_url:
         return 503, {"error": "OPSCRYER_BRAIN_API_URL not configured"}
     headers: dict[str, str] = {"User-Agent": "OpsCryer-Browser/2.0"}
     if body_bytes is not None:
         headers["Content-Type"] = "application/json"
-    token = os.environ.get("OPSCRYER_BRAIN_API_TOKEN", "").strip()
+    token = os.environ.get("OPSCRYER_BRAIN_API_TOKEN", "").strip() if include_brain_token else ""
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
@@ -2037,6 +2054,7 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       overflow: hidden;
       overscroll-behavior: contain;
     }
+__WORKSPACE_LAYOUT_CSS__
   </style>
 </head>
 <body>
@@ -2217,6 +2235,23 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       <div class="tool-dock-grid">
         <div class="tool-dock-card" id="unified-tool-dock-content">Select any top navigation pill, service button, or graph box to inspect its live operational data inline without leaving OpsCryer.</div>
         <div class="tool-dock-card" id="unified-tool-dock-context"></div>
+      </div>
+    </section>
+
+    <!-- OPTIONAL ENV-DRIVEN SWARM C2, DDR4 RAMCACHE & LAUNCHPAD PANEL -->
+    <section id="opscryer-swarm-c2-panel" aria-label="Swarm C2 RAMCache and Launchpad Panel">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+          <strong style="color:var(--green);">🧠 Swarm C2, DDR4 RAMCache &amp; Launchpad</strong>
+          <span class="badge" id="swarm-c2-status-badge" style="border-color:var(--cyan);color:var(--cyan);">Standalone (toggleable via ⚙️ Panels)</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;">
+          <div id="swarm-c2-links-strip" style="display:flex;gap:0.3rem;flex-wrap:wrap;"></div>
+          <button type="button" id="swarm-c2-refresh-btn" onclick="refreshSwarmC2Panel()">🔄 Refresh C2</button>
+        </div>
+      </div>
+      <div class="swarm-c2-grid" id="swarm-c2-cards">
+        <div class="swarm-c2-card"><strong>RAMCache &amp; ZFS Checkpoint</strong><div style="color:var(--muted);">Configure OPSCRYER_SWARM_API_URL to connect headless swarm-memory.</div></div>
       </div>
     </section>
 
@@ -2406,6 +2441,7 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
     </div>
     <div id="wm-forge-error" role="status" style="font-size:0.72rem;color:var(--amber);"></div>
   </dialog>
+__WORKSPACE_LAYOUT_DIALOG__
 
   <script>
     const STANDALONE_DEMO_DATASET = __DEMO_JSON__;
@@ -3886,7 +3922,14 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       $('browser-qa-output').textContent = JSON.stringify({adapter_mode: SpatialGraphAdapter.mode, query: q, matched_node_id: focusId, jev_policy_id: sim.policy_id, required_it_tickets: sim.required_it_tickets});
     }
     function handleSpatialKeydown(ev) {
-      if (inlineWmActive) return;
+      if (typeof window !== 'undefined' && window.workspaceLayoutController && window.workspaceLayoutController.handleKeydown(ev)) return;
+      const wlDlg = $('workspace-layout-dialog');
+      const forgeDlg = $('wm-inline-forge-dialog');
+      if ((wlDlg && wlDlg.open) || (forgeDlg && forgeDlg.open)) return;
+      if (inlineWmActive) {
+        handleInlineWorldMapKeydown(ev);
+        return;
+      }
       if (!ev || ev.ctrlKey || ev.metaKey || ev.altKey) return;
       const tgt = ev.target;
       const tag = tgt && tgt.tagName ? String(tgt.tagName).toUpperCase() : '';
@@ -4018,22 +4061,115 @@ __WORLD_MAP_ENGINE_JS__
     }
 
     if (typeof document !== 'undefined' && document.addEventListener) {
-      document.addEventListener('keydown', handleInlineWorldMapKeydown);
       document.addEventListener('keyup', handleInlineWorldMapKeyup);
       document.addEventListener('keydown', handleSpatialKeydown);
     }
+__WORKSPACE_LAYOUT_JS__
+    async function refreshSwarmC2Panel() {
+      const badge = $('swarm-c2-status-badge');
+      const cards = $('swarm-c2-cards');
+      if (!badge || !cards || typeof fetch !== 'function') return;
+      const apiBase = (SpatialGraphAdapter && SpatialGraphAdapter.apiBase) ? SpatialGraphAdapter.apiBase : (DEFAULT_API_BASE || '');
+      try {
+        const res = await fetch((apiBase || '') + '/api/v1/swarm/c2-summary', {cache: 'no-store'});
+        if (!res.ok) { badge.textContent = 'C2 HTTP ' + res.status; return; }
+        const data = await res.json();
+        if (!data || !data.enabled) {
+          badge.textContent = 'Standalone (set OPSCRYER_SWARM_API_URL to link live C2)';
+          return;
+        }
+        badge.textContent = 'LIVE C2 • ' + String(data.status || 'connected');
+        if (typeof cards.replaceChildren === 'function') {
+          const makeCard = (title, body) => {
+            const d = mk('div');
+            d.className = 'swarm-c2-card';
+            const st = mk('strong');
+            st.textContent = title;
+            const p = mk('div');
+            p.style.color = 'var(--muted)';
+            p.textContent = body;
+            d.appendChild(st);
+            d.appendChild(p);
+            return d;
+          };
+          const ram = data.ramcache || {};
+          const iss = data.issues || {};
+          cards.replaceChildren(
+            makeCard('DDR4 RAMCache', 'Gen ' + String(ram.store_generation || 0) + ' • Hits ' + String(ram.cache_hits || 0) + ' • Misses ' + String(ram.cache_misses || 0)),
+            makeCard('Swarm Issue Broker', String(iss.total_issues || 0) + ' tracked • ' + String(iss.mr_ready_count || 0) + ' MR-ready'),
+            makeCard('ZFS Checkpoint', String(ram.last_checkpoint_at || 'Pending') + ' • ' + String(ram.last_checkpoint_sha256 || '').slice(0, 12))
+          );
+        }
+      } catch (_err) {
+        badge.textContent = 'Swarm C2 Offline / Standalone';
+      }
+    }
+
+    async function bootstrapWorkspaceRuntimeConfig() {
+      if (typeof fetch !== 'function' || typeof window === 'undefined' || !window.location || !window.location.hostname) return;
+      const apiBase = (SpatialGraphAdapter && SpatialGraphAdapter.apiBase) ? SpatialGraphAdapter.apiBase : (DEFAULT_API_BASE || '');
+      try {
+        const res = await fetch((apiBase || '') + '/api/v1/workspace/config', {cache: 'no-store'});
+        if (!res.ok) return;
+        const cfg = await res.json();
+        const links = (cfg && cfg.integrations && Array.isArray(cfg.integrations.nav_links)) ? cfg.integrations.nav_links : [];
+        const strip = $('swarm-c2-links-strip');
+        if (strip && links.length && typeof strip.replaceChildren === 'function') {
+          const nodes = links.map(item => {
+            const a = mk('a');
+            a.href = String(item.href || '/');
+            a.textContent = String(item.label || 'Link');
+            if (a.href.indexOf('http://') === 0 || a.href.indexOf('https://') === 0) {
+              a.target = '_blank';
+              a.rel = 'noopener noreferrer';
+            }
+            a.style.cssText = 'color:var(--cyan);font-size:0.7rem;text-decoration:none;border:1px solid #334155;border-radius:6px;padding:0.15rem 0.45rem;background:#0F172A;';
+            return a;
+          });
+          strip.replaceChildren(...nodes);
+        }
+      } catch (_err) {}
+    }
+
+    window.refreshSwarmC2Panel = refreshSwarmC2Panel;
     window.syncInlineWorldMapCatalog = syncInlineWorldMapCatalog;
     window.toggleWorldMapView = toggleWorldMapView;
     SpatialGraphAdapter.init();
     window.SpatialGraphAdapter = SpatialGraphAdapter;
+    if (typeof window !== 'undefined' && window.OpsCryerWorkspaceLayout) {
+      window.workspaceLayoutController = window.OpsCryerWorkspaceLayout.createWorkspaceLayoutController({
+        footerId: 'rts-bottom-perimeter-console',
+        pageMode: 'browser',
+        bindKeydown: false,
+        getActiveView: () => (inlineWmActive ? 'world_map' : 'boxes'),
+        setActiveView: v => toggleWorldMapView(v === 'world_map'),
+        onLayoutChange: st => {
+          if (st && st.panels && st.panels.swarm_c2) refreshSwarmC2Panel();
+        }
+      });
+      bootstrapWorkspaceRuntimeConfig();
+    }
   </script>
 </body>
 </html>
 """
     from world_map_engine import build_world_map_engine_js
+    from workspace_layout import (
+        build_workspace_layout_css,
+        build_workspace_layout_dialog_html,
+        build_workspace_layout_js,
+    )
 
     world_map_js = build_world_map_engine_js().replace("</", "<\\/")
-    html = html.replace("__WORLD_MAP_ENGINE_JS__", world_map_js)
+    workspace_layout_css = build_workspace_layout_css()
+    workspace_layout_dialog = build_workspace_layout_dialog_html(include_view_switcher=True)
+    workspace_layout_js = build_workspace_layout_js().replace("</", "<\\/")
+    html = (
+        html.replace("__WORKSPACE_LAYOUT_CSS__", workspace_layout_css)
+        .replace("__WORKSPACE_LAYOUT_DIALOG__", workspace_layout_dialog)
+        .replace("__WORLD_MAP_ENGINE_JS__", world_map_js)
+        .replace("__WORKSPACE_LAYOUT_JS__", workspace_layout_js)
+    )
     # Escape "</" so embedded JSON can never terminate the <script> element early, and compact <script> whitespace
     s_start = html.index("<script>") + len("<script>")
     s_end = html.index("</script>")
@@ -4871,6 +5007,8 @@ def _build_frontend_handler(default_api_base: str = "",
                     "/api/v1/flight-recorder/replay": set(),
                     "/api/v1/world-map/layout": {"scope", "mode", "nodes"},
                     "/api/v1/world-map/unit-types": set(),
+                    "/api/v1/workspace/config": set(),
+                    "/api/v1/swarm/c2-summary": set(),
                 }
                 if url.path not in allowed:
                     self._send_json(404, {"error": "Unknown API route"})
@@ -4906,6 +5044,43 @@ def _build_frontend_handler(default_api_base: str = "",
                     from unit_archetypes import list_unit_types
 
                     payload = list_unit_types()
+                elif url.path == "/api/v1/workspace/config":
+                    from workspace_layout import build_workspace_config_payload
+
+                    payload = build_workspace_config_payload(
+                        brain_api_enabled=bool(_get_brain_api_url()),
+                        swarm_c2_enabled=bool(_get_swarm_api_url()),
+                        telemetry_api_enabled=bool(_get_telemetry_api_url()),
+                    )
+                elif url.path == "/api/v1/swarm/c2-summary":
+                    swarm_url = _get_swarm_api_url()
+                    if not swarm_url:
+                        payload = {
+                            "schema_version": "1.0-swarm-c2-summary",
+                            "enabled": False,
+                            "status": "standalone",
+                            "ramcache": {},
+                            "issues": {"total_issues": 0, "mr_ready_count": 0},
+                        }
+                    else:
+                        st_ram, ram_data = _proxy_brain_json_request(
+                            swarm_url, "/api/v1/ramcache/stats", timeout_s=4.0, include_brain_token=False
+                        )
+                        st_iss, iss_data = _proxy_brain_json_request(
+                            swarm_url, "/api/v1/issues", timeout_s=4.0, include_brain_token=False
+                        )
+                        issues_list = iss_data.get("issues", []) if (st_iss == 200 and isinstance(iss_data, dict)) else []
+                        mr_ready = sum(
+                            1 for item in issues_list
+                            if isinstance(item, dict) and str(item.get("status") or "") == "mr_ready"
+                        )
+                        payload = {
+                            "schema_version": "1.0-swarm-c2-summary",
+                            "enabled": True,
+                            "status": "connected" if (st_ram == 200 or st_iss == 200) else "unreachable",
+                            "ramcache": ram_data if st_ram == 200 else {},
+                            "issues": {"total_issues": len(issues_list), "mr_ready_count": mr_ready},
+                        }
                 elif url.path == "/api/v1/world-map/layout":
                     from world_map_engine import WORLD_MAP_MODES, build_world_map_layout
 

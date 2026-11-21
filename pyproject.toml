@@ -94,5 +94,6 @@ py-modules = [
     "unit_archetypes",
     "webhook_notifier",
     "world_map_engine",
+    "workspace_layout",
     "yaml_shim",
 ]

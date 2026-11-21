@@ -79,6 +79,8 @@ _ROUTES = {
     "flight-recorder/replay": ("Deterministically verify and replay a Flight Recorder incident capsule at 1x-100x speed", ()),
     "world-map/layout": ("Deterministic 2.5D/3D World Map layout with unit-type clustering", ("scope", "mode", "nodes")),
     "world-map/unit-types": ("List or register dynamic World Map unit types and sanitized icons", ()),
+    "workspace/config": ("Central workspace panel/row configurator presets and runtime integrations", ()),
+    "swarm/c2-summary": ("Optional headless Swarm C2 DDR4 RAMCache and issue broker summary", ()),
 }
 
 _PARAMETERS = {

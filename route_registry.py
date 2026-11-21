@@ -274,6 +274,12 @@ API_V1_ROUTES = {
     "/api/v1/world-map/unit-types": {
         "allowed_params": set(), "module": "unit_archetypes", "subsystem": "portals",
         "description": "List built-in and custom World Map unit archetypes or register a custom unit type via POST."},
+    "/api/v1/workspace/config": {
+        "allowed_params": set(), "module": "workspace_layout", "subsystem": "portals",
+        "description": "Central workspace row/panel configurator presets, panel metadata, and optional runtime integrations."},
+    "/api/v1/swarm/c2-summary": {
+        "allowed_params": set(), "module": "opscryer_browser", "subsystem": "portals",
+        "description": "Optional headless Swarm C2 DDR4 RAMCache and issue broker summary when OPSCRYER_SWARM_API_URL is set."},
 }
 
 
