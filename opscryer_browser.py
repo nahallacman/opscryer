@@ -2073,6 +2073,61 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       border-radius: 8px;
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
     }
+    #ask-brain-fab {
+      position: fixed;
+      right: 215px;
+      bottom: 12px;
+      z-index: 120;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.34rem 0.72rem;
+      border-radius: 999px;
+      border: 1px solid var(--cyan);
+      background: rgba(11, 18, 34, 0.94);
+      color: var(--cyan);
+      font-size: 0.72rem;
+      font-weight: 800;
+      cursor: pointer;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.65);
+    }
+    #ask-brain-fab:hover { background: rgba(56, 189, 248, 0.18); }
+    #ask-brain-drawer {
+      position: fixed;
+      right: 14px;
+      bottom: 52px;
+      z-index: 125;
+      width: min(460px, 92vw);
+      max-height: 62vh;
+      overflow-y: auto;
+      display: none;
+      flex-direction: column;
+      gap: 0.5rem;
+      padding: 0.75rem 0.85rem;
+      border-radius: 12px;
+      border: 1px solid var(--cyan);
+      background: rgba(11, 18, 34, 0.98);
+      color: #F8FAFC;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.85);
+      font-size: 0.74rem;
+    }
+    #ask-brain-drawer[data-open="true"] { display: flex; }
+    .ask-brain-links-row { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+    .slot-link-btn {
+      background: none;
+      border: none;
+      padding: 0;
+      color: var(--cyan);
+      text-decoration: underline;
+      font-size: inherit;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: left;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     #opscryer-unified-tool-dock {
       display: none;
       flex-direction: column;
@@ -2888,6 +2943,20 @@ __WORKSPACE_LAYOUT_CSS__
     <div id="wm-forge-error" role="status" style="font-size:0.72rem;color:var(--amber);"></div>
   </dialog>
 __WORKSPACE_LAYOUT_DIALOG__
+  <button type="button" id="ask-brain-fab" aria-expanded="false" aria-controls="ask-brain-drawer" title="Open or close the Ask Brain query box" onclick="toggleAskBrainDrawer()">🧠 Ask Brain</button>
+  <aside id="ask-brain-drawer" data-open="false" aria-label="Ask Brain Quick Query Box">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+      <strong style="color:var(--cyan);font-size:0.8rem;">🧠 Ask Brain (Live Graph &amp; Links)</strong>
+      <button type="button" onclick="toggleAskBrainDrawer(false)" aria-label="Close Ask Brain box" style="padding:0.15rem 0.45rem;border-color:var(--muted);color:var(--muted);">✕ Close</button>
+    </div>
+    <form onsubmit="submitAskBrainDrawer(event)" style="display:flex;gap:0.35rem;">
+      <input id="ask-brain-input" type="text" placeholder="Ask about a service, alert, dashboard, or repo..." aria-label="Question for Central Brain" style="flex:1;padding:0.35rem 0.5rem;border-radius:6px;border:1px solid #334155;background:#020617;color:#F8FAFC;font-size:0.74rem;" />
+      <button type="submit" style="border-color:var(--cyan);color:var(--cyan);font-weight:800;">Ask</button>
+    </form>
+    <div id="ask-brain-answer" role="status" aria-live="polite" style="color:var(--muted);line-height:1.4;">Ask a question to search live services, metrics, dashboards, and incident processes.</div>
+    <div id="ask-brain-quick-links" class="ask-brain-links-row"></div>
+    <div id="ask-brain-matches" class="ask-brain-links-row"></div>
+  </aside>
 
   <script>
     const STANDALONE_DEMO_DATASET = __DEMO_JSON__;
@@ -3405,7 +3474,22 @@ __WORKSPACE_LAYOUT_DIALOG__
         $('browser-focal-title').textContent = String(node.label) + ' (' + String(node.id) + ')';
         $('browser-focal-summary').textContent = String(node.summary || '');
         const u = node.rts_ai_unit_telemetry;
-        $('browser-focal-telemetry').textContent = u ? ('AI Unit: ' + String(u.handle || '') + ' [' + String((u.behavioral_health && u.behavioral_health.state) || 'OK') + ']') : '';
+        const m = (node.metrics && typeof node.metrics === 'object') ? node.metrics : null;
+        const metricBits = [];
+        if (m) {
+          if (m.ready_replicas != null && m.desired_replicas != null) metricBits.push('Pods: ' + m.ready_replicas + '/' + m.desired_replicas);
+          if (m.cpu_pct != null) metricBits.push('CPU: ' + m.cpu_pct + '%');
+          if (m.mem_pct != null) metricBits.push('RAM: ' + m.mem_pct + '%');
+          if (m.gpu_count) metricBits.push('GPUs: ' + m.gpu_count);
+          if (Array.isArray(m.failing_reasons) && m.failing_reasons.length) metricBits.push('FAULTS: ' + m.failing_reasons.join(', '));
+          if (m.latest_alert) metricBits.push('ALERT: ' + m.latest_alert);
+          if (m.pipeline_status) metricBits.push('CI: ' + m.pipeline_status);
+          if (m.open_mrs != null && m.open_mrs > 0) metricBits.push('Open MRs: ' + m.open_mrs);
+        }
+        const telemetryText = metricBits.length
+          ? metricBits.join(' • ')
+          : (u ? ('AI Unit: ' + String(u.handle || '') + ' [' + String((u.behavioral_health && u.behavioral_health.state) || 'OK') + ']') : '');
+        $('browser-focal-telemetry').textContent = telemetryText;
         $('rts-portrait-icon').textContent = String(arch.crest_icon || '*');
         $('rts-portrait-archetype').textContent = String(arch.archetype_id || 'OBJECT');
         $('rts-portrait-hp-bar').style.width = String(arch.vital_pct || 95) + '%';
@@ -3413,16 +3497,45 @@ __WORKSPACE_LAYOUT_DIALOG__
         $('rts-slot-1-class').textContent = String(arch.archetype_title || node.kind || 'Unit');
         $('rts-slot-2-commander').textContent = String(node.domain || 'company_org').toUpperCase();
         $('rts-slot-3-vital').textContent = String(arch.vital_pct || 95) + '%';
-        $('rts-slot-4-upkeep').textContent = String(node.summary || 'Nominal').slice(0, 40);
+        $('rts-slot-4-upkeep').textContent = String(telemetryText || node.status || node.summary || 'Nominal').slice(0, 44);
         $('rts-slot-5-encapsulated').textContent = childCount + ' Child Boxes';
-        $('rts-slot-6-control').textContent = String(node.primary_url || 'Local');
+        const slot6 = $('rts-slot-6-control');
+        const primaryUrlStr = String(node.primary_url || '').trim();
+        const isClickablePrimary = primaryUrlStr.indexOf('http://') === 0 || primaryUrlStr.indexOf('https://') === 0 || (primaryUrlStr.indexOf('/') === 0 && primaryUrlStr.indexOf('//') !== 0);
+        if (slot6) {
+          if (isClickablePrimary && typeof slot6.replaceChildren === 'function' && typeof mk === 'function') {
+            const sBtn = mk('button');
+            sBtn.type = 'button';
+            sBtn.className = 'slot-link-btn';
+            sBtn.textContent = '↗ ' + primaryUrlStr;
+            sBtn.title = 'Open ' + primaryUrlStr;
+            sBtn.onclick = () => openUrlOrPortal(primaryUrlStr);
+            slot6.replaceChildren(sBtn);
+          } else {
+            slot6.textContent = primaryUrlStr || 'Local';
+          }
+        }
         const linksEl = $('browser-focal-links');
         if (linksEl) {
           linksEl.replaceChildren();
-          if (node.primary_url) {
-            linksEl.appendChild(this.makeNodeButton('↗ Open Portal / Control', String(node.primary_url), () => openUrlOrPortal(String(node.primary_url))));
+          const seenUrls = new Set();
+          const cpUrls = Array.isArray(node.control_plane_urls) ? node.control_plane_urls : [];
+          if (isClickablePrimary && primaryUrlStr !== '/api/v1/opscryer/graph') {
+            seenUrls.add(primaryUrlStr);
+            linksEl.appendChild(this.makeNodeButton('↗ Open Primary', primaryUrlStr.slice(0, 38), () => openUrlOrPortal(primaryUrlStr)));
           }
-          if (node.kind === 'ai_agent_unit' || String(node.id || '').startsWith('swarm-')) {
+          cpUrls.slice(0, 8).forEach(item => {
+            if (!item || !item.url) return;
+            const uStr = String(item.url).trim();
+            if (!uStr || seenUrls.has(uStr)) return;
+            const okScheme = uStr.indexOf('http://') === 0 || uStr.indexOf('https://') === 0 || (uStr.indexOf('/') === 0 && uStr.indexOf('//') !== 0);
+            if (!okScheme) return;
+            seenUrls.add(uStr);
+            const sysTag = String(item.system || 'link').toUpperCase();
+            linksEl.appendChild(this.makeNodeButton('↗ ' + String(item.label || sysTag).slice(0, 28), sysTag, () => openUrlOrPortal(uStr)));
+          });
+          const nanoswarmActive = typeof window !== 'undefined' && Array.isArray(window.OPSCRYER_ENABLED_PLUGINS) && window.OPSCRYER_ENABLED_PLUGINS.indexOf('nanoswarm') >= 0;
+          if (nanoswarmActive && (node.kind === 'ai_agent_unit' || String(node.id || '').startsWith('swarm-'))) {
             linksEl.appendChild(this.makeNodeButton('⚡ Cast Swarm Ability (μ/σ)', 'Non-Blocking HUD', () => toggleNanomachineSwarmHud(true)));
           }
         }
@@ -4716,8 +4829,24 @@ __WORLD_MAP_ENGINE_JS__
         boxes.push(makeTechBox('📦 Source & Identity', 'ID: ' + String(node.id) + (node.source_path ? (' • ' + node.source_path) : ''), '↗ Open Primary Link', node.primary_url || ''));
         boxes.push(makeTechBox('🔗 Connected Neighbors', 'Inbound: ' + ((SpatialGraphAdapter.inboundMap.get(String(node.id)) || []).length) + ' • Outbound: ' + ((SpatialGraphAdapter.outboundMap.get(String(node.id)) || []).length) + ' • Children: ' + ((node.drilldown_children || []).length), '', ''));
         const cpUrls = Array.isArray(node.control_plane_urls) ? node.control_plane_urls : [];
-        if (cpUrls.length && cpUrls[0] && cpUrls[0].url) {
-          boxes.push(makeTechBox('🚀 Control Plane / Telemetry', String(cpUrls[0].system || 'control_plane'), '↗ ' + String(cpUrls[0].label || 'Open'), String(cpUrls[0].url)));
+        if (cpUrls.length) {
+          const cpBox = mk('div');
+          cpBox.className = 'local-links-tech-box';
+          const cpHead = mk('div');
+          cpHead.style.color = 'var(--cyan)';
+          cpHead.style.fontWeight = '800';
+          cpHead.textContent = '🚀 Related Dashboards & Links (' + cpUrls.length + ')';
+          cpBox.appendChild(cpHead);
+          const cpRow = mk('div');
+          cpRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:0.25rem;margin-top:0.25rem;';
+          cpUrls.slice(0, 8).forEach(item => {
+            if (!item || !item.url) return;
+            const uStr = String(item.url).trim();
+            if (!(uStr.indexOf('http://') === 0 || uStr.indexOf('https://') === 0 || (uStr.indexOf('/') === 0 && uStr.indexOf('//') !== 0))) return;
+            cpRow.appendChild(SpatialGraphAdapter.makeNodeButton('↗ ' + String(item.label || item.system || 'Open').slice(0, 26), String(item.system || 'link').toUpperCase(), () => openUrlOrPortal(uStr)));
+          });
+          cpBox.appendChild(cpRow);
+          boxes.push(cpBox);
         } else {
           boxes.push(makeTechBox('📜 Architectural Level', lvlMeta.icon + ' ' + lvlMeta.label + ' • Domain: ' + String(node.domain || 'graph'), '', ''));
         }
@@ -4941,6 +5070,68 @@ __WORKSPACE_LAYOUT_JS__
       }
     }
 
+    function toggleAskBrainDrawer(forceOpen) {
+      const drawer = $('ask-brain-drawer');
+      const fab = $('ask-brain-fab');
+      if (!drawer) return false;
+      const isOpen = drawer.getAttribute('data-open') === 'true';
+      const nextOpen = (typeof forceOpen === 'boolean') ? forceOpen : !isOpen;
+      drawer.setAttribute('data-open', nextOpen ? 'true' : 'false');
+      if (fab && fab.setAttribute) fab.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+      if (nextOpen) {
+        const inp = $('ask-brain-input');
+        if (inp && typeof inp.focus === 'function') inp.focus();
+      }
+      return nextOpen;
+    }
+
+    async function submitAskBrainDrawer(ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      const inp = $('ask-brain-input');
+      const ansEl = $('ask-brain-answer');
+      const linksEl = $('ask-brain-quick-links');
+      const matchesEl = $('ask-brain-matches');
+      const q = String((inp && inp.value) || '').trim();
+      if (!q) {
+        if (ansEl) ansEl.textContent = 'Enter a question about a service, alert, repo, or dashboard.';
+        return;
+      }
+      if (ansEl) ansEl.textContent = 'Querying Central Brain...';
+      if (linksEl && linksEl.replaceChildren) linksEl.replaceChildren();
+      if (matchesEl && matchesEl.replaceChildren) matchesEl.replaceChildren();
+      const apiBase = (SpatialGraphAdapter && SpatialGraphAdapter.apiBase) ? SpatialGraphAdapter.apiBase : (DEFAULT_API_BASE || '');
+      try {
+        const res = await fetch((apiBase || '') + '/api/v1/live-cluster-ask?q=' + encodeURIComponent(q), {cache: 'no-store'});
+        const data = await res.json();
+        if (!res.ok) {
+          if (ansEl) ansEl.textContent = 'Ask Brain unavailable: ' + String((data && data.error) || ('HTTP ' + res.status));
+          return;
+        }
+        if (ansEl) ansEl.textContent = String(data.answer || data.summary || 'No matching nodes found.');
+        const qLinks = Array.isArray(data.quick_links) ? data.quick_links : [];
+        if (linksEl && linksEl.appendChild) {
+          qLinks.slice(0, 6).forEach(lnk => {
+            if (!lnk || !lnk.url) return;
+            const uStr = String(lnk.url).trim();
+            if (!(uStr.indexOf('http://') === 0 || uStr.indexOf('https://') === 0 || (uStr.indexOf('/') === 0 && uStr.indexOf('//') !== 0))) return;
+            linksEl.appendChild(SpatialGraphAdapter.makeNodeButton('↗ ' + String(lnk.label || 'Open').slice(0, 28), String(lnk.system || 'link').toUpperCase(), () => openUrlOrPortal(uStr)));
+          });
+        }
+        const mList = Array.isArray(data.matches) ? data.matches : [];
+        if (matchesEl && matchesEl.appendChild) {
+          mList.slice(0, 5).forEach(m => {
+            if (!m || !m.id) return;
+            matchesEl.appendChild(SpatialGraphAdapter.makeNodeButton('🎯 ' + String(m.label || m.id).slice(0, 28), String(m.status || m.kind || ''), () => {
+              if (SpatialGraphAdapter.getNode(m.id)) SpatialGraphAdapter.selectNode(m.id, false);
+            }));
+          });
+        }
+      } catch (_err) {
+        const hits = SpatialGraphAdapter.filterNodes ? SpatialGraphAdapter.filterNodes(q) : [];
+        if (ansEl) ansEl.textContent = hits.length ? ('Offline local graph match: ' + hits.map(h => h.label).slice(0, 3).join(', ')) : 'Brain API unreachable and no local graph match found.';
+      }
+    }
+
     async function bootstrapWorkspaceRuntimeConfig() {
       if (typeof fetch !== 'function' || typeof window === 'undefined' || !window.location || !window.location.hostname) return;
       const apiBase = (SpatialGraphAdapter && SpatialGraphAdapter.apiBase) ? SpatialGraphAdapter.apiBase : (DEFAULT_API_BASE || '');
@@ -4948,6 +5139,11 @@ __WORKSPACE_LAYOUT_JS__
         const res = await fetch((apiBase || '') + '/api/v1/workspace/config', {cache: 'no-store'});
         if (!res.ok) return;
         const cfg = await res.json();
+        const enabledPlugins = Array.isArray(cfg && cfg.enabled_plugins) ? cfg.enabled_plugins : [];
+        window.OPSCRYER_ENABLED_PLUGINS = enabledPlugins;
+        if (window.workspaceLayoutController && typeof window.workspaceLayoutController.applyRuntimeDefaultLayout === 'function') {
+          window.workspaceLayoutController.applyRuntimeDefaultLayout(cfg && cfg.default_loadout, enabledPlugins);
+        }
         const links = (cfg && cfg.integrations && Array.isArray(cfg.integrations.nav_links)) ? cfg.integrations.nav_links : [];
         const strip = $('swarm-c2-links-strip');
         if (strip && links.length && typeof strip.replaceChildren === 'function') {
@@ -5187,6 +5383,8 @@ __WORKSPACE_LAYOUT_JS__
     window.syncPrimaryCatalogToDatasetStore = syncPrimaryCatalogToDatasetStore;
     window.toggleDatasetSidebar = toggleDatasetSidebar;
     window.toggleDogfoodDataset = toggleDogfoodDataset;
+    window.toggleAskBrainDrawer = toggleAskBrainDrawer;
+    window.submitAskBrainDrawer = submitAskBrainDrawer;
     window.focusDogfoodSuiteRoot = focusDogfoodSuiteRoot;
     window.runDogfoodSelfEval = runDogfoodSelfEval;
     window.onDatasetTreeSearchInput = onDatasetTreeSearchInput;
@@ -6535,6 +6733,15 @@ def _build_frontend_handler(default_api_base: str = "",
                     if (not question.strip()
                             or any(ord(char) < 32 or ord(char) == 127 for char in question)):
                         raise ValueError("Invalid question")
+                    brain_url = _get_brain_api_url()
+                    if brain_url:
+                        status_code, brain_ask = _proxy_brain_json_request(
+                            brain_url,
+                            f"/api/v1/ask?q={urllib.parse.quote(question)}&live=0",
+                        )
+                        if status_code == 200 and isinstance(brain_ask, dict):
+                            self._send_json(200, brain_ask)
+                            return
                     payload = answer_operational_question(question)
                     if payload.get("airlock_blocked") is True:
                         self._send_json(403, payload)

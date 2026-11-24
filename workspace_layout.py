@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import hashlib
 import json
 import os
-from typing import Any
+from pathlib import Path
+from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 WORKSPACE_LAYOUT_SCHEMA_VERSION = "1.0-workspace-layout"
@@ -107,6 +109,28 @@ LAYOUT_PANELS: tuple[dict[str, str], ...] = (
 PANEL_IDS: frozenset[str] = frozenset(panel["id"] for panel in LAYOUT_PANELS)
 
 LAYOUT_PRESETS: dict[str, dict[str, Any]] = {
+    "focused": {
+        "preset_id": "focused",
+        "label": "Focused (Clean Default)",
+        "description": "Uncluttered default view: spatial graph canvas, breadcrumb bar, and selected box inspector with clickable links and live metrics.",
+        "panels": {
+            "portal_nav": False,
+            "cluster_links": False,
+            "currencies_bar": False,
+            "fast_finder": False,
+            "layer_ribbon": True,
+            "connection_ribbon": False,
+            "level_breakdown": False,
+            "tactical_ribbon": False,
+            "bottom_console": True,
+            "minimap": False,
+            "unit_console": True,
+            "command_card": False,
+            "world_map_hud": False,
+            "swarm_c2": False,
+            "dataset_sidebar": False,
+        },
+    },
     "full": {
         "preset_id": "full",
         "label": "Full Command (Desktop)",
@@ -227,6 +251,80 @@ def sanitize_nav_links_env(raw_json: str | None = None) -> list[dict[str, str]]:
     return safe_links
 
 
+def parse_enabled_plugins_env(raw: str | None = None) -> list[str]:
+    """Parse optional OPSCRYER_PLUGINS CSV (e.g. 'nanoswarm') into normalized opt-in plugin names."""
+    text = (os.environ.get("OPSCRYER_PLUGINS", "") if raw is None else str(raw)).strip()
+    if not text:
+        return []
+    out: list[str] = []
+    for part in text.split(","):
+        slug = part.strip().lower()
+        if slug and slug not in out and len(slug) <= 48:
+            out.append(slug)
+    return out
+
+
+def resolve_default_loadout_config(env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Resolve the deployment-wide default UI loadout inherited by all uncustomized users."""
+    eff_env = env if env is not None else os.environ
+    preset_id = "focused"
+    panels = deepcopy(LAYOUT_PRESETS["focused"]["panels"])
+    source = "builtin_default"
+
+    env_preset = str(eff_env.get("OPSCRYER_DEFAULT_PRESET") or "").strip().lower()
+    if env_preset in LAYOUT_PRESETS:
+        preset_id = env_preset
+        panels = deepcopy(LAYOUT_PRESETS[env_preset]["panels"])
+        source = "env_preset"
+
+    raw_obj: dict[str, Any] | None = None
+    inline_json = str(eff_env.get("OPSCRYER_DEFAULT_LAYOUT_JSON") or "").strip()
+    layout_file = str(eff_env.get("OPSCRYER_DEFAULT_LAYOUT_FILE") or "").strip()
+    if inline_json and len(inline_json) <= 16384:
+        try:
+            parsed = json.loads(inline_json)
+            if isinstance(parsed, dict):
+                raw_obj = parsed
+                source = "env_json"
+        except Exception:
+            raw_obj = None
+    elif layout_file:
+        try:
+            p = Path(layout_file)
+            if p.is_file():
+                parsed = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    raw_obj = parsed
+                    source = "env_file"
+        except Exception:
+            raw_obj = None
+
+    if raw_obj is not None:
+        raw_preset = str(raw_obj.get("preset") or "").strip().lower()
+        if raw_preset in LAYOUT_PRESETS:
+            preset_id = raw_preset
+            panels = deepcopy(LAYOUT_PRESETS[raw_preset]["panels"])
+        raw_panels = raw_obj.get("panels")
+        if isinstance(raw_panels, dict):
+            changed = False
+            for pid, enabled in raw_panels.items():
+                if pid in PANEL_IDS:
+                    panels[pid] = bool(enabled)
+                    changed = True
+            if changed and raw_preset not in LAYOUT_PRESETS:
+                preset_id = "org_default"
+
+    digest = hashlib.sha256(
+        json.dumps({"preset": preset_id, "panels": panels}, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:10]
+    return {
+        "preset": preset_id,
+        "panels": panels,
+        "source": source,
+        "version_hash": digest,
+    }
+
+
 def build_workspace_config_payload(
     *,
     brain_api_enabled: bool = False,
@@ -234,12 +332,19 @@ def build_workspace_config_payload(
     telemetry_api_enabled: bool = False,
     dogfood_dataset_default: bool = False,
     nav_links: list[dict[str, str]] | None = None,
+    enabled_plugins: list[str] | None = None,
+    default_loadout: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Return workspace layout panels, presets, and active runtime integration flags."""
+    """Return workspace layout panels, presets, deployment-wide default loadout, and opt-in plugins."""
+    eff_default = deepcopy(default_loadout) if default_loadout is not None else resolve_default_loadout_config()
+    eff_plugins = list(enabled_plugins) if enabled_plugins is not None else parse_enabled_plugins_env()
     return {
         "schema_version": WORKSPACE_LAYOUT_SCHEMA_VERSION,
-        "default_desktop_preset": "full",
+        "default_desktop_preset": eff_default["preset"],
         "default_iframe_preset": "iframe",
+        "default_loadout": eff_default,
+        "enabled_plugins": eff_plugins,
+        "ask_brain_default_open": False,
         "panels": [dict(p) for p in LAYOUT_PANELS],
         "presets": deepcopy(LAYOUT_PRESETS),
         "integrations": {
@@ -247,6 +352,7 @@ def build_workspace_config_payload(
             "swarm_c2_enabled": bool(swarm_c2_enabled),
             "telemetry_api_enabled": bool(telemetry_api_enabled),
             "dogfood_dataset_default": bool(dogfood_dataset_default),
+            "nanoswarm_plugin_enabled": "nanoswarm" in eff_plugins,
             "nav_links": list(nav_links) if nav_links is not None else sanitize_nav_links_env(),
         },
     }
@@ -277,6 +383,8 @@ def build_workspace_layout_css() -> str:
     body[data-panel-world-map-hud="off"] .wm-hud-strip { display: none !important; }
     body[data-panel-swarm-c2="off"] #opscryer-swarm-c2-panel { display: none !important; }
     body[data-panel-swarm-c2="on"] #opscryer-swarm-c2-panel { display: flex; }
+    body[data-plugin-nanoswarm="off"] #nanomachine-swarm-hud,
+    body[data-plugin-nanoswarm="off"] .nanoswarm-plugin-only { display: none !important; }
     body[data-panel-dataset-sidebar="off"] #dataset-tree-sidebar { display: none !important; }
     body[data-panel-dataset-sidebar="on"] #dataset-tree-sidebar { display: flex; }
 
@@ -477,6 +585,7 @@ def build_workspace_layout_js() -> str:
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          customized: true,
           preset: state.preset,
           panels: state.panels
         }));
@@ -492,26 +601,46 @@ def build_workspace_layout_js() -> str:
     } catch (_err) {}
   }
 
-  function resolveInitialLayout(searchStr, inIframe, savedObj) {
+  function normalizeOrgDefault(orgDefault) {
+    const basePreset = (orgDefault && orgDefault.preset && LAYOUT_PRESETS[orgDefault.preset]) ? orgDefault.preset : 'focused';
+    const basePanels = cloneObj(LAYOUT_PRESETS[basePreset].panels);
+    let effPreset = basePreset;
+    if (orgDefault && orgDefault.panels && typeof orgDefault.panels === 'object') {
+      Object.keys(orgDefault.panels).forEach(pid => {
+        if (VALID_PANEL_IDS.has(pid)) basePanels[pid] = Boolean(orgDefault.panels[pid]);
+      });
+      if (orgDefault.preset && !LAYOUT_PRESETS[orgDefault.preset]) effPreset = String(orgDefault.preset);
+    }
+    return {preset: effPreset, panels: basePanels};
+  }
+
+  function resolveInitialLayout(searchStr, inIframe, savedObj, orgDefault) {
     const params = new URLSearchParams(String(searchStr || ''));
     const embedFlag = params.get('embed') === '1' || params.get('embed') === 'true';
     const rawPreset = String(params.get('preset') || (embedFlag ? 'iframe' : '')).trim().toLowerCase();
-    let presetId = 'full';
-    let panels = cloneObj(LAYOUT_PRESETS.full.panels);
+    const resolvedOrg = normalizeOrgDefault(orgDefault);
+    let presetId = resolvedOrg.preset;
+    let panels = cloneObj(resolvedOrg.panels);
     let source = 'default';
+    let customized = false;
+
+    const hasUserSaved = Boolean(
+      savedObj && savedObj.panels && typeof savedObj.panels === 'object' && savedObj.customized !== false
+    );
 
     if (rawPreset && LAYOUT_PRESETS[rawPreset]) {
       presetId = rawPreset;
       panels = cloneObj(LAYOUT_PRESETS[rawPreset].panels);
       source = 'url_preset';
-    } else if (savedObj && savedObj.panels && typeof savedObj.panels === 'object') {
+    } else if (hasUserSaved) {
       presetId = (savedObj.preset && LAYOUT_PRESETS[savedObj.preset]) ? savedObj.preset : 'custom';
-      const base = LAYOUT_PRESETS[presetId] ? cloneObj(LAYOUT_PRESETS[presetId].panels) : cloneObj(LAYOUT_PRESETS.full.panels);
+      const base = LAYOUT_PRESETS[presetId] ? cloneObj(LAYOUT_PRESETS[presetId].panels) : cloneObj(resolvedOrg.panels);
       Object.keys(savedObj.panels).forEach(pid => {
         if (VALID_PANEL_IDS.has(pid)) base[pid] = Boolean(savedObj.panels[pid]);
       });
       panels = base;
       source = 'localStorage';
+      customized = true;
     } else if (inIframe) {
       presetId = 'iframe';
       panels = cloneObj(LAYOUT_PRESETS.iframe.panels);
@@ -546,7 +675,15 @@ def build_workspace_layout_js() -> str:
         ? 'orbit_3d'
         : ((projParam === '2.5d' || projParam === '25d' || projParam === 'iso_25d' || projParam === 'spatial_25d') ? 'iso_25d' : null));
 
-    return {preset: presetId, panels: panels, inIframe: Boolean(inIframe), source: source, initialView: initialView, initialProjection: initialProjection};
+    return {
+      preset: presetId,
+      panels: panels,
+      inIframe: Boolean(inIframe),
+      source: source,
+      customized: customized,
+      initialView: initialView,
+      initialProjection: initialProjection
+    };
   }
 
   function computeFooterGridColumns(panels, mode) {
@@ -603,7 +740,9 @@ def build_workspace_layout_js() -> str:
     const pageMode = cfg.pageMode || 'browser';
     const searchStr = cfg.search != null ? cfg.search : ((typeof window !== 'undefined' && window.location && window.location.search) || '');
     const inIframe = cfg.inIframe != null ? Boolean(cfg.inIframe) : detectIframe();
-    const state = resolveInitialLayout(searchStr, inIframe, cfg.ignoreStorage ? null : readSavedLayout());
+    let runtimeOrgDefault = normalizeOrgDefault(cfg.defaultLoadout || null);
+    let enabledPlugins = Array.isArray(cfg.enabledPlugins) ? cfg.enabledPlugins.slice() : [];
+    const state = resolveInitialLayout(searchStr, inIframe, cfg.ignoreStorage ? null : readSavedLayout(), runtimeOrgDefault);
 
     function applyToDom() {
       if (typeof document === 'undefined' || !document.body) return;
@@ -614,6 +753,9 @@ def build_workspace_layout_js() -> str:
         const on = (p.id === 'bottom_console') ? effBottom : Boolean(state.panels[p.id]);
         if (body.setAttribute) body.setAttribute(attr, on ? 'on' : 'off');
       });
+      if (body.setAttribute) {
+        body.setAttribute('data-plugin-nanoswarm', enabledPlugins.indexOf('nanoswarm') >= 0 ? 'on' : 'off');
+      }
       const footerEl = document.getElementById ? document.getElementById(footerId) : null;
       if (footerEl && footerEl.style) {
         const cols = computeFooterGridColumns(state.panels, pageMode);
@@ -622,7 +764,7 @@ def build_workspace_layout_js() -> str:
       const fab = document.getElementById ? document.getElementById('workspace-layout-fab') : null;
       if (fab) {
         const activeCount = LAYOUT_PANELS.filter(p => Boolean(state.panels[p.id])).length;
-        const badgeName = LAYOUT_PRESETS[state.preset] ? state.preset : 'custom';
+        const badgeName = LAYOUT_PRESETS[state.preset] ? state.preset : (state.preset || 'custom');
         fab.textContent = '⚙️ Panels (' + activeCount + '/' + LAYOUT_PANELS.length + ' • ' + badgeName + ')';
       }
       if (typeof cfg.onLayoutChange === 'function') {
@@ -634,8 +776,9 @@ def build_workspace_layout_js() -> str:
       if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
       const sub = document.getElementById('wl-context-subtitle');
       if (sub) {
-        sub.textContent = (state.inIframe ? 'Iframe embed detected • ' : 'Standalone window • ')
-          + 'Preset: ' + (LAYOUT_PRESETS[state.preset] ? LAYOUT_PRESETS[state.preset].label : 'Custom');
+        const presetLabel = LAYOUT_PRESETS[state.preset] ? LAYOUT_PRESETS[state.preset].label : (state.preset === 'org_default' ? 'Organization Default' : 'Custom');
+        const modeTxt = state.customized ? 'Personal override (Reset restores Org Default)' : 'Inheriting Org Default loadout';
+        sub.textContent = (state.inIframe ? 'Iframe embed • ' : 'Standalone • ') + presetLabel + ' • ' + modeTxt;
       }
       const presetHost = document.getElementById('wl-preset-buttons');
       if (presetHost && typeof presetHost.replaceChildren === 'function') {
@@ -651,10 +794,11 @@ def build_workspace_layout_js() -> str:
         });
         presetHost.replaceChildren(...btns);
       }
+      const nanoswarmOn = enabledPlugins.indexOf('nanoswarm') >= 0;
       ['top_rows', 'bottom_console', 'integrations'].forEach(grp => {
         const host = document.getElementById('wl-group-' + grp);
         if (!host || typeof host.replaceChildren !== 'function') return;
-        const items = LAYOUT_PANELS.filter(p => p.group === grp).map(p => {
+        const items = LAYOUT_PANELS.filter(p => p.group === grp && (p.id !== 'swarm_c2' || nanoswarmOn || state.panels.swarm_c2)).map(p => {
           const lbl = document.createElement('label');
           lbl.className = 'wl-toggle-item';
           const chk = document.createElement('input');
@@ -680,6 +824,8 @@ def build_workspace_layout_js() -> str:
       if (!LAYOUT_PRESETS[presetId]) return false;
       state.preset = presetId;
       state.panels = cloneObj(LAYOUT_PRESETS[presetId].panels);
+      state.customized = true;
+      state.source = 'localStorage';
       writeSavedLayout(state);
       applyToDom();
       syncDialogControls();
@@ -694,20 +840,45 @@ def build_workspace_layout_js() -> str:
         state.panels.bottom_console = true;
       }
       state.preset = 'custom';
+      state.customized = true;
+      state.source = 'localStorage';
       writeSavedLayout(state);
       applyToDom();
       syncDialogControls();
       return nextVal;
     }
 
-    function resetToDefault() {
-      clearSavedLayout();
-      const defPreset = state.inIframe ? 'iframe' : 'full';
-      state.preset = defPreset;
-      state.panels = cloneObj(LAYOUT_PRESETS[defPreset].panels);
+    function applyRuntimeDefaultLayout(orgDefault, runtimePlugins) {
+      if (Array.isArray(runtimePlugins)) {
+        enabledPlugins = runtimePlugins.map(s => String(s || '').trim().toLowerCase()).filter(Boolean);
+      }
+      if (orgDefault && typeof orgDefault === 'object') {
+        runtimeOrgDefault = normalizeOrgDefault(orgDefault);
+        if (!state.customized && !state.inIframe && state.source === 'default') {
+          state.preset = runtimeOrgDefault.preset;
+          state.panels = cloneObj(runtimeOrgDefault.panels);
+        }
+      }
       applyToDom();
       syncDialogControls();
-      return defPreset;
+      return cloneObj(state);
+    }
+
+    function resetToDefault() {
+      clearSavedLayout();
+      state.customized = false;
+      if (state.inIframe) {
+        state.preset = 'iframe';
+        state.panels = cloneObj(LAYOUT_PRESETS.iframe.panels);
+        state.source = 'iframe_auto';
+      } else {
+        state.preset = runtimeOrgDefault.preset;
+        state.panels = cloneObj(runtimeOrgDefault.panels);
+        state.source = 'default';
+      }
+      applyToDom();
+      syncDialogControls();
+      return state.preset;
     }
 
     function bindDialog() {
@@ -805,6 +976,7 @@ def build_workspace_layout_js() -> str:
       getState: () => cloneObj(state),
       applyPreset: applyPreset,
       togglePanel: togglePanel,
+      applyRuntimeDefaultLayout: applyRuntimeDefaultLayout,
       resetToDefault: resetToDefault,
       buildEmbedUrl: (baseHref, activeView) => buildEmbedUrl(baseHref, state, activeView),
       applyToDom: applyToDom,
