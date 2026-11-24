@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Comprehensive unit, HTTP API, security, and Node.js canvas engine tests for the 2.5D RTS World Map."""
+"""Comprehensive unit, HTTP API, security, and Node.js canvas engine tests for the 2D / 2.5D / 3D Spatial Map."""
 
 from __future__ import annotations
 
@@ -163,6 +163,51 @@ class WorldMapEngineLayoutTests(unittest.TestCase):
         self.assertNotIn('role="dialog"', main_html)
         self.assertNotIn('aria-modal', main_html)
 
+    def test_builtin_unit_types_have_vector_svg_specs_and_professional_labels(self) -> None:
+        forbidden = ("warcraft", "wc3", "command citadel", "engineering garrison", "warp nexus", "unit forge")
+        ut = list_unit_types()
+        for type_id, spec in ut.items():
+            if not spec.get("builtin"):
+                continue
+            svg_spec = spec.get("svg_spec") or {}
+            primitives = svg_spec.get("primitives") or []
+            self.assertGreaterEqual(len(primitives), 2, msg=f"{type_id} missing multi-primitive svg_spec")
+            self.assertEqual(svg_spec.get("view_box"), [0.0, 0.0, 64.0, 64.0], msg=type_id)
+            disp = str(spec.get("display_name") or "").lower()
+            for term in forbidden:
+                self.assertNotIn(term, disp, msg=f"{type_id} display_name leaked {term!r}")
+        self.assertEqual(resolve_node_unit_type({"id": "sys-root", "unit_type": "system_root"}, ut), "citadel_root")
+        self.assertEqual(resolve_node_unit_type({"id": "team-1", "unit_type": "engineering_team"}, ut), "guild_team")
+
+    def test_projection_modes_2d_25d_3d_rendered_without_fantasy_lore(self) -> None:
+        wm_html = render_world_map_html()
+        main_html = browser.render_standalone_browser_html()
+        for label, html in (("world_map", wm_html), ("standalone_browser", main_html)):
+            with self.subTest(surface=label):
+                self.assertIn("2D Schematic", html)
+                self.assertIn("2.5D Elevation", html)
+                self.assertIn("3D Volumetric", html)
+                self.assertIn("Node Studio", html)
+                self.assertIn('popover="hint"', html)
+                lowered = html.lower()
+                for forbidden in (
+                    "warcraft",
+                    "wc3",
+                    "command citadel",
+                    "engineering garrison",
+                    "k8s warp nexus",
+                    "unit forge",
+                    "terran command",
+                    "protoss nexus",
+                    "civ hex strategy",
+                ):
+                    self.assertNotIn(forbidden, lowered, msg=f"{label} still contains {forbidden!r}")
+        self.assertIn('id="wm-proj-toolbar"', wm_html)
+        self.assertIn('id="wm-proj-relevance"', wm_html)
+        self.assertIn('id="nav-quick-proj-bar"', main_html)
+        self.assertIn('id="inline-wm-proj-toolbar"', main_html)
+        self.assertIn('id="inline-wm-proj-relevance"', main_html)
+
 
 class WorldMapHTTPTests(unittest.TestCase):
     """Real loopback HTTP tests for /world-map and /api/v1/world-map/* endpoints."""
@@ -197,7 +242,7 @@ class WorldMapHTTPTests(unittest.TestCase):
         status, ctype, raw = self._request("GET", "/world-map")
         self.assertEqual(status, 200)
         self.assertEqual(ctype, "text/html; charset=utf-8")
-        self.assertIn(b"OpsCryer World Map", raw)
+        self.assertIn(b"OpsCryer Spatial Topology", raw)
 
         status_q, _, _ = self._request("GET", "/world-map?unexpected=1")
         self.assertEqual(status_q, 400)
@@ -303,11 +348,11 @@ trap.forEach(pt => {
 });
 const topWidth = Math.hypot(trap[1].wx - trap[0].wx, trap[1].wy - trap[0].wy);
 const botWidth = Math.hypot(trap[2].wx - trap[3].wx, trap[2].wy - trap[3].wy);
-assert.ok(topWidth > botWidth, 'Tilted WC3 camera frustum top ground edge must exceed bottom edge (trapezoid)');
+assert.ok(topWidth > botWidth, 'Tilted 2.5D camera frustum top ground edge must exceed bottom edge (trapezoid)');
 
 const catalog = {
   nodes: [
-    {id: 'root-company', label: 'Citadel', kind: 'company_root', drilldown_children: ['t1', 't2', 'a1']},
+    {id: 'root-company', label: 'System Root', kind: 'company_root', drilldown_children: ['t1', 't2', 'a1']},
     {id: 't1', label: 'Team Alpha', kind: 'company_team', drilldown_children: []},
     {id: 't2', label: 'Team Beta', kind: 'company_team', drilldown_children: []},
     {id: 'a1', label: 'Bot One', kind: 'ai_agent_unit', drilldown_children: []}
@@ -382,6 +427,33 @@ st.camera.goalX = -9999; st.camera.goalY = -9999;
 ctrl.handleControlGroupKey(1, {});
 ctrl.handleControlGroupKey(1, {});
 assert.notStrictEqual(st.camera.goalX, -9999);
+
+/* Verify 2D / 2.5D / 3D projections share dataset & transform Z elevation smoothly */
+assert.strictEqual(api.normalizeProjectionId('top_2d'), 'flat_2d');
+assert.strictEqual(api.normalizeProjectionId('2d'), 'flat_2d');
+assert.strictEqual(api.normalizeProjectionId('wc3_25d'), 'iso_25d');
+assert.strictEqual(api.normalizeProjectionId('2.5d'), 'iso_25d');
+assert.strictEqual(api.normalizeProjectionId('cloud_3d'), 'orbit_3d');
+assert.strictEqual(api.normalizeProjectionId('3d'), 'orbit_3d');
+
+const preCount = st.nodes.length;
+const preSel = st.selectedIds.slice();
+ctrl.setProjection('flat_2d');
+assert.strictEqual(st.projectionMode, 'flat_2d');
+assert.strictEqual(st.camera.goalPitch, 89.2);
+for (let i = 0; i < st.nodes.length; i++) {
+  assert.strictEqual(st.wz[i], 0, '2D Schematic projection flattens Z plane to 0');
+}
+ctrl.setProjection('iso_25d');
+assert.strictEqual(st.projectionMode, 'iso_25d');
+assert.strictEqual(st.camera.goalPitch, 54);
+assert.ok(st.wz[rootIdx] > 0, '2.5D Elevation restores architectural tier height');
+
+ctrl.setProjection('orbit_3d');
+assert.strictEqual(st.projectionMode, 'orbit_3d');
+assert.strictEqual(st.camera.goalPitch, 34);
+assert.strictEqual(st.nodes.length, preCount, 'Projection swap must preserve same loaded dataset');
+assert.deepStrictEqual(st.selectedIds, preSel, 'Projection swap must preserve active selection');
 
 assert.throws(() => api.sanitizeClientSvg('<svg><script>alert(1)</script></svg>'));
 console.log('NODE_WORLD_MAP_OK');
