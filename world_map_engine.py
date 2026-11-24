@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""High-performance (>=60 FPS) 2.5D Warcraft III / RTS Knowledge Graph World Map engine."""
+"""High-performance (>=60 FPS) 2D / 2.5D / 3D Spatial Knowledge Graph engine."""
 
 from __future__ import annotations
 
@@ -27,6 +27,30 @@ from unit_archetypes import (
 
 WORLD_MAP_SCHEMA_VERSION = "1.0-world-map-layout"
 WORLD_MAP_MODES = ("unit_type", "domain_squads", "graph_layers", "cloud_3d")
+PROJECTION_MODES = ("flat_2d", "iso_25d", "orbit_3d")
+PROJECTION_GUIDE: dict[str, dict[str, Any]] = {
+    "flat_2d": {
+        "id": "flat_2d",
+        "short": "2D Schematic",
+        "title": "2D Orthographic Schematic",
+        "pitch_deg": 89.2,
+        "relevance": "Best for dense dependency auditing, layer alignment, and exact box selection with zero perspective foreshortening.",
+    },
+    "iso_25d": {
+        "id": "iso_25d",
+        "short": "2.5D Elevation",
+        "title": "2.5D Architectural Elevation",
+        "pitch_deg": 54.0,
+        "relevance": "Best for reading vertical architecture tiers (Hardware -> Cluster -> Service -> Root) anchored cleanly onto ground sectors.",
+    },
+    "orbit_3d": {
+        "id": "orbit_3d",
+        "short": "3D Volumetric",
+        "title": "3D Volumetric Cloud",
+        "pitch_deg": 34.0,
+        "relevance": "Best for untangling high-node-count hubs across full spherical Z-depth with free orbit (Right-Drag or Q/E).",
+    },
+}
 
 
 def _compute_level_indices(nodes: list[dict[str, Any]], edge_pairs: list[tuple[str, str]]) -> dict[str, int]:
@@ -476,11 +500,13 @@ def build_world_map_layout(
 
 
 def build_world_map_engine_js() -> str:
-    """Return modular zero-dependency 2.5D/3D World Map Canvas JS engine (zero // comments)."""
+    """Return modular zero-dependency 2D/2.5D/3D Spatial Map Canvas JS engine (zero // comments)."""
     builtin_types_json = json.dumps(BUILTIN_UNIT_TYPES, ensure_ascii=True, separators=(",", ":"))
+    projection_guide_json = json.dumps(PROJECTION_GUIDE, ensure_ascii=True, separators=(",", ":"))
     template = r"""
 (function(globalScope) {
   const BUILTIN_UNIT_TYPES = __BUILTIN_UNIT_TYPES__;
+  const PROJECTION_GUIDE = __PROJECTION_GUIDE__;
   const CUSTOM_TYPES_STORAGE_KEY = 'opscryer_custom_unit_types_v1';
   const OVERRIDES_STORAGE_KEY = 'opscryer_unit_type_overrides_v1';
   const SAFE_SVG_COLORS = new Set([
@@ -488,6 +514,13 @@ def build_world_map_engine_js() -> str:
     'amber', 'red', 'green', 'blue', 'purple', 'teal', 'indigo', 'sky',
     'emerald', 'slate', 'gray', 'grey', 'orange', 'yellow', 'pink'
   ]);
+
+  function normalizeProjectionId(raw) {
+    const k = String(raw || '').trim().toLowerCase();
+    if (k === 'flat_2d' || k === 'top_2d' || k === '2d' || k === 'ortho_2d') return 'flat_2d';
+    if (k === 'orbit_3d' || k === 'cloud_3d' || k === '3d') return 'orbit_3d';
+    return 'iso_25d';
+  }
   const SAFE_SVG_TAGS = new Set([
     'svg', 'g', 'path', 'circle', 'rect', 'ellipse', 'line', 'polygon', 'polyline'
   ]);
@@ -765,7 +798,7 @@ def build_world_map_engine_js() -> str:
           outNodes[ni].wz = (Number(sp.z_elevation) || 85) + Math.max(0, 4 - outNodes[ni].level_index) * 10;
         });
         territories.push({
-          territory_id: 'terr-citadel_root', label: sp.display_name || 'Command Citadel',
+          territory_id: 'terr-citadel_root', label: sp.display_name || 'System Root',
           unit_type: 'citadel_root', color: sp.color_primary || '#38BDF8', cx: 0, cy: 0,
           radius: Math.max(95, 38 * Math.sqrt(mems.length) + 32), count: mems.length
         });
@@ -1088,6 +1121,20 @@ def build_world_map_engine_js() -> str:
     ctx.restore();
   }
 
+  function traceOctagonPlate(ctx, cx, cy, r, cut) {
+    const k = Math.max(4, cut || (r * 0.34));
+    ctx.beginPath();
+    ctx.moveTo(cx - r + k, cy - r);
+    ctx.lineTo(cx + r - k, cy - r);
+    ctx.lineTo(cx + r, cy - r + k);
+    ctx.lineTo(cx + r, cy + r - k);
+    ctx.lineTo(cx + r - k, cy + r);
+    ctx.lineTo(cx - r + k, cy + r);
+    ctx.lineTo(cx - r, cy + r - k);
+    ctx.lineTo(cx - r, cy - r + k);
+    ctx.closePath();
+  }
+
   function bakeUnitSprite(spec, pixelSize) {
     if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
     const c = document.createElement('canvas');
@@ -1099,15 +1146,50 @@ def build_world_map_engine_js() -> str:
     if (!ctx) return null;
     ctx.scale((pixelSize * dpr) / 64, (pixelSize * dpr) / 64);
 
-    /* Subtle dark halo backdrop for legibility over graph lines */
-    ctx.beginPath();
-    ctx.arc(32, 32, 29, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
+    const primCol = (spec && spec.color_primary) || '#38BDF8';
+    const accCol = (spec && spec.color_accent) || '#F59E0B';
+
+    /* Ambient telemetry glow backdrop */
+    if (typeof ctx.createRadialGradient === 'function') {
+      try {
+        const halo = ctx.createRadialGradient(32, 32, 8, 32, 32, 31);
+        halo.addColorStop(0, primCol + '40');
+        halo.addColorStop(0.65, primCol + '14');
+        halo.addColorStop(1, 'rgba(2, 6, 23, 0)');
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(32, 32, 31, 0, Math.PI * 2);
+        ctx.fill();
+      } catch (_gErr) {}
+    }
+
+    /* Glassmorphic beveled architectural node housing */
+    traceOctagonPlate(ctx, 32, 32, 27.5, 9);
+    if (typeof ctx.createLinearGradient === 'function') {
+      const plateBg = ctx.createLinearGradient(0, 5, 0, 59);
+      plateBg.addColorStop(0, '#162540');
+      plateBg.addColorStop(0.55, '#0A1326');
+      plateBg.addColorStop(1, '#040914');
+      ctx.fillStyle = plateBg;
+    } else {
+      ctx.fillStyle = 'rgba(11, 18, 34, 0.94)';
+    }
     ctx.fill();
+    ctx.strokeStyle = primCol;
+    ctx.lineWidth = 1.9;
+    ctx.stroke();
+
+    /* Subtle top edge specular highlight */
+    ctx.save();
+    traceOctagonPlate(ctx, 32, 32, 25.2, 8);
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.16)';
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+    ctx.restore();
 
     if (spec && spec.svg_spec && Array.isArray(spec.svg_spec.primitives) && spec.svg_spec.primitives.length) {
       const vb = spec.svg_spec.view_box || [0, 0, 64, 64];
-      const scale = Math.min(48 / Math.max(1, vb[2]), 48 / Math.max(1, vb[3]));
+      const scale = Math.min(44 / Math.max(1, vb[2]), 44 / Math.max(1, vb[3]));
       ctx.save();
       ctx.translate(32 - vb[2] * scale * 0.5 - vb[0] * scale, 32 - vb[3] * scale * 0.5 - vb[1] * scale);
       ctx.scale(scale, scale);
@@ -1116,8 +1198,8 @@ def build_world_map_engine_js() -> str:
     } else if (spec && Array.isArray(spec.icon_layers) && spec.icon_layers.length) {
       spec.icon_layers.forEach(lay => drawLayerPrimitive(ctx, lay));
     } else {
-      drawLayerPrimitive(ctx, {shape: 'hex', cx: 32, cy: 32, r: 23, fill: '#0F172A', stroke: (spec && spec.color_primary) || '#38BDF8', stroke_width: 2.6});
-      drawLayerPrimitive(ctx, {shape: 'diamond', cx: 32, cy: 32, r: 10, fill: (spec && spec.color_accent) || '#F59E0B'});
+      drawLayerPrimitive(ctx, {shape: 'hex', cx: 32, cy: 32, r: 21, fill: '#0F172A', stroke: primCol, stroke_width: 2.2});
+      drawLayerPrimitive(ctx, {shape: 'diamond', cx: 32, cy: 32, r: 9, fill: accCol});
     }
     return c;
   }
@@ -1129,7 +1211,7 @@ def build_world_map_engine_js() -> str:
 
     const state = {
       layoutMode: 'unit_type',
-      projectionMode: 'wc3_25d',
+      projectionMode: 'iso_25d',
       unitTypes: cloneJson(BUILTIN_UNIT_TYPES),
       customTypes: readStorageJson(CUSTOM_TYPES_STORAGE_KEY, {}),
       nodeOverrides: readStorageJson(OVERRIDES_STORAGE_KEY, {}),
@@ -1138,6 +1220,12 @@ def build_world_map_engine_js() -> str:
       edges: [],
       territories: [],
       idToIndex: new Map(),
+      baseWx: new Float32Array(0),
+      baseWy: new Float32Array(0),
+      baseWz: new Float32Array(0),
+      goalWx: new Float32Array(0),
+      goalWy: new Float32Array(0),
+      goalWz: new Float32Array(0),
       wx: new Float32Array(0),
       wy: new Float32Array(0),
       wz: new Float32Array(0),
@@ -1193,11 +1281,58 @@ def build_world_map_engine_js() -> str:
       targetKeys.forEach(tid => {
         const sp = state.unitTypes[tid];
         if (!sp) return;
-        const hi = bakeUnitSprite(sp, 56);
-        const lo = bakeUnitSprite(sp, 20);
+        const hi = bakeUnitSprite(sp, 68);
+        const lo = bakeUnitSprite(sp, 22);
         if (hi) state.spritesHi.set(tid, hi);
         if (lo) state.spritesLo.set(tid, lo);
       });
+      state.dirtyRender = true;
+    }
+
+    function applyProjectionTargets(snapImmediate) {
+      const n = state.nodes.length;
+      if (!n) return;
+      const effProj = normalizeProjectionId(state.projectionMode);
+      const isCloud = state.layoutMode === 'cloud_3d';
+      let sumZ = 0;
+      const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+      for (let i = 0; i < n; i++) {
+        const bx = state.baseWx[i];
+        const by = state.baseWy[i];
+        const bz = state.baseWz[i];
+        let tx = bx, ty = by, tz = bz;
+        if (effProj === 'flat_2d') {
+          tz = 0;
+        } else if (effProj === 'iso_25d') {
+          tz = isCloud ? Math.max(10, Math.round((bz * 0.45) * 100) / 100) : bz;
+        } else {
+          if (isCloud) {
+            tx = bx; ty = by; tz = bz;
+          } else {
+            const ang = i * goldenAngle;
+            const ringScale = 0.88;
+            const spiralZ = Math.sin(ang) * 96 + ((i % 7) - 3) * 18;
+            tx = Math.round(bx * ringScale * 100) / 100;
+            ty = Math.round(by * ringScale * 100) / 100;
+            tz = Math.round((bz * 2.15 + spiralZ + 90) * 100) / 100;
+          }
+        }
+        state.goalWx[i] = tx;
+        state.goalWy[i] = ty;
+        state.goalWz[i] = tz;
+        sumZ += tz;
+        if (snapImmediate) {
+          state.wx[i] = tx;
+          state.wy[i] = ty;
+          state.wz[i] = tz;
+        }
+      }
+      if (effProj === 'orbit_3d') {
+        state.camera.goalZ = Math.round((sumZ / Math.max(1, n)) * 0.55);
+      } else {
+        state.camera.goalZ = 0;
+      }
+      state.spatialDirty = true;
       state.dirtyRender = true;
     }
 
@@ -1207,7 +1342,8 @@ def build_world_map_engine_js() -> str:
       const span = Math.max(400, b.max_x - b.min_x, b.max_y - b.min_y);
       state.camera.goalX = (b.min_x + b.max_x) * 0.5;
       state.camera.goalY = (b.min_y + b.max_y) * 0.5;
-      state.camera.goalZ = state.layoutMode === 'cloud_3d' ? ((b.min_z + b.max_z) * 0.45) : 0;
+      const effProj = normalizeProjectionId(state.projectionMode);
+      state.camera.goalZ = (effProj === 'orbit_3d' || state.layoutMode === 'cloud_3d') ? ((b.min_z + b.max_z) * 0.45) : 0;
       state.camera.goalDist = clamp(span * 0.92, 320, 4200);
       state.camera.targetX = state.camera.goalX;
       state.camera.targetY = state.camera.goalY;
@@ -1224,6 +1360,12 @@ def build_world_map_engine_js() -> str:
       state.territories = layout.territories || [];
       state.idToIndex = new Map();
       const n = state.nodes.length;
+      state.baseWx = new Float32Array(n);
+      state.baseWy = new Float32Array(n);
+      state.baseWz = new Float32Array(n);
+      state.goalWx = new Float32Array(n);
+      state.goalWy = new Float32Array(n);
+      state.goalWz = new Float32Array(n);
       state.wx = new Float32Array(n);
       state.wy = new Float32Array(n);
       state.wz = new Float32Array(n);
@@ -1237,11 +1379,11 @@ def build_world_map_engine_js() -> str:
       for (let i = 0; i < n; i++) {
         const node = state.nodes[i];
         state.idToIndex.set(node.id, i);
-        state.wx[i] = Number(node.wx || 0);
-        state.wy[i] = Number(node.wy || 0);
-        state.wz[i] = Number(node.wz || 0);
+        const bx = Number(node.wx || 0), by = Number(node.wy || 0), bz = Number(node.wz || 0);
+        state.baseWx[i] = bx; state.baseWy[i] = by; state.baseWz[i] = bz;
         state.drawOrder[i] = i;
       }
+      applyProjectionTargets(true);
       state.selectedIds = state.selectedIds.filter(id => state.idToIndex.has(id));
       syncMasksFromSelection();
       rebuildSpriteAtlas();
@@ -1482,9 +1624,10 @@ def build_world_map_engine_js() -> str:
       const statusEl = getEl('statusLine');
       if (statusEl) {
         const activeSp = state.activeSubgroupType ? (state.unitTypes[state.activeSubgroupType]?.display_name || state.activeSubgroupType) : 'None';
+        const pInfo = PROJECTION_GUIDE[normalizeProjectionId(state.projectionMode)] || PROJECTION_GUIDE.iso_25d;
         statusEl.textContent = state.selectedIds.length
-          ? ('Selected ' + state.selectedIds.length + ' unit(s) • Active Subgroup [Tab]: ' + activeSp)
-          : ('World Map: ' + state.nodes.length + ' units • Drag=Box Select • Ctrl+Click=Type • Alt+Click=Map Type • Ctrl+1..9=Group');
+          ? (pInfo.short + ' • Selected ' + state.selectedIds.length + ' node(s) • Active Type [Tab]: ' + activeSp)
+          : (pInfo.short + ' • ' + state.nodes.length + ' nodes • Drag=Box Select • Ctrl+Click=Visible Type • Alt+Click=All Type • Ctrl+1..9=Group');
       }
       if (groupTabsEl && typeof groupTabsEl.replaceChildren === 'function') {
         const btns = [];
@@ -1567,6 +1710,10 @@ def build_world_map_engine_js() -> str:
       state.viewW = cssW;
       state.viewH = cssH;
 
+      const reducedMotion = (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+      const effProj = normalizeProjectionId(state.projectionMode);
+      const camLerp = reducedMotion ? 1.0 : 0.24;
+
       const camDiff = Math.abs(state.camera.goalX - state.camera.targetX)
         + Math.abs(state.camera.goalY - state.camera.targetY)
         + Math.abs(state.camera.goalZ - state.camera.targetZ)
@@ -1574,14 +1721,30 @@ def build_world_map_engine_js() -> str:
         + Math.abs(state.camera.goalPitch - state.camera.pitchDeg)
         + Math.abs(state.camera.goalYaw - state.camera.yawRad);
       if (camDiff > 0.05) {
-        state.camera.targetX += (state.camera.goalX - state.camera.targetX) * 0.22;
-        state.camera.targetY += (state.camera.goalY - state.camera.targetY) * 0.22;
-        state.camera.targetZ += (state.camera.goalZ - state.camera.targetZ) * 0.22;
-        state.camera.distance += (state.camera.goalDist - state.camera.distance) * 0.22;
-        state.camera.pitchDeg += (state.camera.goalPitch - state.camera.pitchDeg) * 0.22;
-        state.camera.yawRad += (state.camera.goalYaw - state.camera.yawRad) * 0.22;
+        state.camera.targetX += (state.camera.goalX - state.camera.targetX) * camLerp;
+        state.camera.targetY += (state.camera.goalY - state.camera.targetY) * camLerp;
+        state.camera.targetZ += (state.camera.goalZ - state.camera.targetZ) * camLerp;
+        state.camera.distance += (state.camera.goalDist - state.camera.distance) * camLerp;
+        state.camera.pitchDeg += (state.camera.goalPitch - state.camera.pitchDeg) * camLerp;
+        state.camera.yawRad += (state.camera.goalYaw - state.camera.yawRad) * camLerp;
         state.spatialDirty = true;
       }
+
+      /* Smoothly animate world coordinates across 2D <-> 2.5D <-> 3D transitions */
+      let nodeMoved = false;
+      const nCount = state.nodes.length;
+      for (let i = 0; i < nCount; i++) {
+        const dx = state.goalWx[i] - state.wx[i];
+        const dy = state.goalWy[i] - state.wy[i];
+        const dz = state.goalWz[i] - state.wz[i];
+        if (Math.abs(dx) > 0.2 || Math.abs(dy) > 0.2 || Math.abs(dz) > 0.2) {
+          state.wx[i] += dx * camLerp;
+          state.wy[i] += dy * camLerp;
+          state.wz[i] += dz * camLerp;
+          nodeMoved = true;
+        }
+      }
+      if (nodeMoved) state.spatialDirty = true;
 
       if (state.keysDown.size) {
         const panStep = Math.max(8, state.camera.distance * 0.022);
@@ -1599,20 +1762,54 @@ def build_world_map_engine_js() -> str:
 
       ctx.save();
       ctx.scale(dpr, dpr);
-      ctx.fillStyle = '#040813';
+      if (typeof ctx.createRadialGradient === 'function') {
+        const bgGrad = ctx.createRadialGradient(cssW * 0.5, cssH * 0.44, 24, cssW * 0.5, cssH * 0.5, Math.max(cssW, cssH) * 0.72);
+        bgGrad.addColorStop(0, '#0B1730');
+        bgGrad.addColorStop(0.58, '#050C1B');
+        bgGrad.addColorStop(1, '#02050D');
+        ctx.fillStyle = bgGrad;
+      } else {
+        ctx.fillStyle = '#040813';
+      }
       ctx.fillRect(0, 0, cssW, cssH);
 
       const basis = cameraBasis(state.camera);
       const trap = computeCameraTrapezoid(state.camera, cssW, cssH, 0);
 
-      /* Draw ground tactical grid inside visible trapezoid bounds */
-      if (state.layoutMode !== 'cloud_3d') {
+      /* Coordinate space backdrop: dual-scale schematic grid (2D/2.5D) or volumetric rings (3D) */
+      if (effProj === 'orbit_3d') {
+        const midZ = state.camera.targetZ || 90;
+        const radii = [240, 480, 740];
+        ctx.save();
+        radii.forEach((rad, rIdx) => {
+          ctx.beginPath();
+          for (let s = 0; s <= 40; s++) {
+            const ang = (s / 40) * Math.PI * 2;
+            const rp = projectPoint(Math.cos(ang) * rad, Math.sin(ang) * rad, midZ + (rIdx - 1) * 45, state.camera, cssW, cssH, basis);
+            if (rp.behind) continue;
+            if (s === 0) ctx.moveTo(rp.sx, rp.sy); else ctx.lineTo(rp.sx, rp.sy);
+          }
+          ctx.strokeStyle = rIdx === 1 ? 'rgba(56, 189, 248, 0.14)' : 'rgba(148, 163, 184, 0.08)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        });
+        const zTop = projectPoint(0, 0, midZ + 220, state.camera, cssW, cssH, basis);
+        const zBot = projectPoint(0, 0, midZ - 140, state.camera, cssW, cssH, basis);
+        if (!zTop.behind && !zBot.behind) {
+          ctx.beginPath();
+          ctx.moveTo(zBot.sx, zBot.sy); ctx.lineTo(zTop.sx, zTop.sy);
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.18)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+        ctx.restore();
+      } else {
         const xs = trap.map(p => p.wx), ys = trap.map(p => p.wy);
         const gx0 = Math.floor(clamp(Math.min(...xs), -4000, 4000) / 160) * 160;
         const gx1 = Math.ceil(clamp(Math.max(...xs), -4000, 4000) / 160) * 160;
         const gy0 = Math.floor(clamp(Math.min(...ys), -4000, 4000) / 160) * 160;
         const gy1 = Math.ceil(clamp(Math.max(...ys), -4000, 4000) / 160) * 160;
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.08)';
+        ctx.strokeStyle = effProj === 'flat_2d' ? 'rgba(56, 189, 248, 0.09)' : 'rgba(56, 189, 248, 0.06)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         for (let gx = gx0; gx <= gx1 && (gx - gx0) <= 6400; gx += 160) {
@@ -1628,40 +1825,61 @@ def build_world_map_engine_js() -> str:
         ctx.stroke();
       }
 
-      /* Draw Unit Type Territories on ground plane */
+      /* Draw architectural sector rings and floating glass pills */
+      const sectorZ = effProj === 'orbit_3d' ? (state.camera.targetZ * 0.45) : 0;
       for (let t = 0; t < state.territories.length; t++) {
         const terr = state.territories[t];
-        const centerP = projectPoint(terr.cx, terr.cy, 0, state.camera, cssW, cssH, basis);
-        if (centerP.behind || centerP.sx < -220 || centerP.sx > cssW + 220 || centerP.sy < -220 || centerP.sy > cssH + 220) continue;
+        const centerP = projectPoint(terr.cx, terr.cy, sectorZ, state.camera, cssW, cssH, basis);
+        if (centerP.behind || centerP.sx < -240 || centerP.sx > cssW + 240 || centerP.sy < -240 || centerP.sy > cssH + 240) continue;
         ctx.save();
         ctx.beginPath();
-        for (let s = 0; s <= 12; s++) {
-          const ang = (s / 12) * Math.PI * 2;
-          const rp = projectPoint(terr.cx + Math.cos(ang) * terr.radius, terr.cy + Math.sin(ang) * terr.radius, 0, state.camera, cssW, cssH, basis);
+        for (let s = 0; s <= 28; s++) {
+          const ang = (s / 28) * Math.PI * 2;
+          const rp = projectPoint(terr.cx + Math.cos(ang) * terr.radius, terr.cy + Math.sin(ang) * terr.radius, sectorZ, state.camera, cssW, cssH, basis);
           if (s === 0) ctx.moveTo(rp.sx, rp.sy); else ctx.lineTo(rp.sx, rp.sy);
         }
+        if (typeof ctx.setLineDash === 'function') ctx.setLineDash(effProj === 'flat_2d' ? [8, 5] : [6, 4]);
         ctx.strokeStyle = terr.color || '#38BDF8';
-        ctx.globalAlpha = 0.28;
-        ctx.lineWidth = 1.5;
+        ctx.globalAlpha = effProj === 'orbit_3d' ? 0.16 : 0.34;
+        ctx.lineWidth = 1.4;
         ctx.stroke();
+        if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
         ctx.fillStyle = terr.color || '#38BDF8';
-        ctx.globalAlpha = 0.05;
+        ctx.globalAlpha = effProj === 'orbit_3d' ? 0.025 : 0.045;
         ctx.fill();
         ctx.restore();
 
-        const lblP = projectPoint(terr.cx, terr.cy - terr.radius * 0.78, 8, state.camera, cssW, cssH, basis);
+        const lblP = projectPoint(terr.cx, terr.cy - terr.radius * 0.82, sectorZ + 6, state.camera, cssW, cssH, basis);
         if (!lblP.behind) {
-          ctx.font = '700 11px Inter, system-ui, sans-serif';
+          const secTxt = String(terr.label || '') + ' (' + String(terr.count || 0) + ')';
+          ctx.save();
+          ctx.font = '700 10.5px Inter, system-ui, sans-serif';
+          const tw = (typeof ctx.measureText === 'function' ? ctx.measureText(secTxt).width : secTxt.length * 6.2) + 18;
+          const px0 = lblP.sx - tw * 0.5, py0 = lblP.sy - 10;
+          ctx.fillStyle = 'rgba(7, 13, 27, 0.86)';
+          ctx.strokeStyle = (terr.color || '#38BDF8') + '66';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          if (typeof ctx.roundRect === 'function') ctx.roundRect(px0, py0, tw, 17, 6); else ctx.rect(px0, py0, tw, 17);
+          ctx.fill();
+          ctx.stroke();
           ctx.fillStyle = terr.color || '#38BDF8';
+          ctx.fillRect(px0 + 4, py0 + 3, 2.5, 11);
+          ctx.fillStyle = '#E2E8F0';
           ctx.textAlign = 'center';
-          ctx.fillText(terr.label + ' (' + terr.count + ')', lblP.sx, lblP.sy);
+          ctx.fillText(secTxt, lblP.sx + 2, py0 + 12);
+          ctx.restore();
         }
       }
 
-      /* Draw dependency beams */
+      /* Draw curved Bezier dependency splines with directional cues and animated tracers */
+      const nowMs = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      const pulsePhase = 0.5 + 0.5 * Math.sin(nowMs * 0.006);
+      const flowT = reducedMotion ? 0.5 : ((nowMs * 0.00055) % 1);
       if (state.overlays.dependency_beam && state.edges.length) {
         const hasSel = state.selectedIds.length > 0;
         const maxDrawEdges = 1400;
+        const denseFastMode = state.edges.length > 750;
         ctx.save();
         for (let e = 0; e < state.edges.length && e < maxDrawEdges; e++) {
           const edge = state.edges[e];
@@ -1670,69 +1888,109 @@ def build_world_map_engine_js() -> str:
           if (state.isolateSelected && hasSel && !selRel) continue;
           const ux = state.sx[u], uy = state.sy[u], vx = state.sx[v], vy = state.sy[v];
           if ((ux < -40 && vx < -40) || (ux > cssW + 40 && vx > cssW + 40) || (uy < -40 && vy < -40) || (uy > cssH + 40 && vy > cssH + 40)) continue;
+          const dx = vx - ux, dy = vy - uy;
+          const chord = Math.hypot(dx, dy);
           ctx.beginPath();
           ctx.moveTo(ux, uy);
-          ctx.lineTo(vx, vy);
-          if (selRel) {
-            ctx.strokeStyle = 'rgba(245, 158, 11, 0.78)';
-            ctx.lineWidth = 1.6;
+          if (denseFastMode || chord < 14) {
+            ctx.lineTo(vx, vy);
           } else {
-            ctx.strokeStyle = hasSel && state.isolateSelected ? 'rgba(148, 163, 184, 0.04)' : 'rgba(56, 189, 248, 0.16)';
-            ctx.lineWidth = 0.85;
+            const bow = Math.min(38, chord * 0.14) * (e % 2 === 0 ? 1 : -1);
+            const nx = -dy / chord, ny = dx / chord;
+            const cxp = (ux + vx) * 0.5 + nx * bow;
+            const cyp = (uy + vy) * 0.5 + ny * bow - (effProj !== 'flat_2d' ? Math.min(18, chord * 0.06) : 0);
+            ctx.quadraticCurveTo(cxp, cyp, vx, vy);
+            if (selRel) {
+              ctx.strokeStyle = 'rgba(245, 158, 11, 0.84)';
+              ctx.lineWidth = 1.9;
+              ctx.stroke();
+              /* Animated telemetry tracer dot along highlighted Bezier arc */
+              const omt = 1 - flowT;
+              const pxDot = omt * omt * ux + 2 * omt * flowT * cxp + flowT * flowT * vx;
+              const pyDot = omt * omt * uy + 2 * omt * flowT * cyp + flowT * flowT * vy;
+              ctx.beginPath();
+              ctx.arc(pxDot, pyDot, 2.7, 0, Math.PI * 2);
+              ctx.fillStyle = '#FEF08A';
+              ctx.fill();
+              continue;
+            }
+          }
+          if (selRel) {
+            ctx.strokeStyle = 'rgba(245, 158, 11, 0.84)';
+            ctx.lineWidth = 1.8;
+          } else {
+            ctx.strokeStyle = (hasSel && state.isolateSelected) ? 'rgba(148, 163, 184, 0.05)' : 'rgba(56, 189, 248, 0.20)';
+            ctx.lineWidth = 0.95;
           }
           ctx.stroke();
         }
         ctx.restore();
       }
 
-      /* Draw visible nodes back-to-front using pre-baked 2x DPR sprite atlas */
+      /* Draw visible nodes back-to-front using pre-baked glassmorphic vector plates */
       const hasSelAny = state.selectedIds.length > 0;
-      const pulsePhase = 0.5 + 0.5 * Math.sin((typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.006);
       for (let d = 0; d < state.drawOrder.length; d++) {
         const i = state.drawOrder[d];
         const node = state.nodes[i];
         const spec = state.unitTypes[node.unit_type] || {};
+        const primCol = spec.color_primary || '#38BDF8';
         const px = state.sx[i], py = state.sy[i];
         const sc = state.sScale[i];
         const isSel = Boolean(state.selectedMask[i]);
         const isHov = (i === state.hoveredIdx);
-        const unitPx = clamp(42 * sc * (Number(spec.unit_scale) || 1), 7, 68);
+        const unitPx = clamp(44 * sc * (Number(spec.unit_scale) || 1), 8, 72);
         const filterDimmed = Boolean((state.levelFilter && node.graph_level !== state.levelFilter) || (state.statusFilter && node.tactical_status !== state.statusFilter));
         const dimmed = (state.isolateSelected && hasSelAny && !isSel && !isHov) || filterDimmed;
 
         ctx.save();
         if (dimmed) ctx.globalAlpha = 0.22;
 
-        /* Ground shadow / elevation tether in 2.5D mode */
-        if (state.layoutMode !== 'cloud_3d' && unitPx >= 11) {
+        /* Ground anchor pedestal ring + dashed elevation tether in 2.5D mode */
+        if (effProj === 'iso_25d' && state.wz[i] > 4 && unitPx >= 11) {
           const gp = projectPoint(state.wx[i], state.wy[i], 0, state.camera, cssW, cssH, basis);
           if (!gp.behind) {
+            ctx.save();
+            if (typeof ctx.setLineDash === 'function') ctx.setLineDash([3, 3]);
             ctx.beginPath();
             ctx.moveTo(gp.sx, gp.sy);
             ctx.lineTo(px, py);
-            ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+            ctx.strokeStyle = primCol + '55';
+            ctx.lineWidth = 1.1;
+            ctx.stroke();
+            if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+            ctx.beginPath();
+            ctx.ellipse(gp.sx, gp.sy, unitPx * 0.34, unitPx * 0.16, 0, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(2, 6, 23, 0.45)';
+            ctx.fill();
+            ctx.strokeStyle = primCol + '4D';
             ctx.lineWidth = 1;
             ctx.stroke();
-            ctx.beginPath();
-            ctx.ellipse(gp.sx, gp.sy, unitPx * 0.38, unitPx * 0.2, 0, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
-            ctx.fill();
+            ctx.restore();
           }
         }
 
-        /* RTS glowing selection circle & subgroup indicator */
+        /* Precision tactical reticle selection halo */
         if (isSel || isHov) {
+          const selCol = isSel ? (node.unit_type === state.activeSubgroupType ? '#22C55E' : '#38BDF8') : '#F59E0B';
           ctx.beginPath();
-          ctx.ellipse(px, py + unitPx * 0.12, unitPx * 0.62, unitPx * 0.46, 0, 0, Math.PI * 2);
-          ctx.strokeStyle = isSel ? (node.unit_type === state.activeSubgroupType ? '#22C55E' : '#38BDF8') : '#F59E0B';
-          ctx.lineWidth = isSel ? 2.4 : 1.6;
+          ctx.arc(px, py, unitPx * 0.62, 0, Math.PI * 2);
+          ctx.strokeStyle = selCol;
+          ctx.lineWidth = isSel ? 2.2 : 1.5;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(px, py, unitPx * 0.72, -0.4, 0.4);
+          ctx.strokeStyle = selCol;
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(px, py, unitPx * 0.72, Math.PI - 0.4, Math.PI + 0.4);
           ctx.stroke();
         }
 
         if (state.overlays.alert_pulse && node.status === 'alert') {
           ctx.beginPath();
-          ctx.arc(px, py, unitPx * (0.62 + 0.15 * pulsePhase), 0, Math.PI * 2);
-          ctx.strokeStyle = 'rgba(239, 68, 68, 0.85)';
+          ctx.arc(px, py, unitPx * (0.64 + 0.14 * pulsePhase), 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(239, 68, 68, 0.88)';
           ctx.lineWidth = 2;
           ctx.stroke();
         }
@@ -1743,36 +2001,48 @@ def build_world_map_engine_js() -> str:
         } else {
           ctx.beginPath();
           ctx.arc(px, py, unitPx * 0.36, 0, Math.PI * 2);
-          ctx.fillStyle = spec.color_primary || '#38BDF8';
+          ctx.fillStyle = primCol;
           ctx.fill();
         }
 
-        /* Overlaying minor layers when zoomed in, hovered, selected, or Alt-peek held */
+        /* Crisp pill telemetry micro-overlays */
         const showMinor = isSel || isHov || state.altPeekHeld || unitPx >= 24;
         if (showMinor && state.overlays.health_bar) {
-          const bw = Math.max(20, unitPx * 0.9);
-          const bx = px - bw * 0.5, by = py - unitPx * 0.62 - 6;
-          ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
-          ctx.fillRect(bx, by, bw, 4);
+          const bw = Math.max(24, unitPx * 0.86);
+          const bx = px - bw * 0.5, by = py - unitPx * 0.60 - 6;
+          ctx.beginPath();
+          if (typeof ctx.roundRect === 'function') ctx.roundRect(bx, by, bw, 4.5, 2.2); else ctx.rect(bx, by, bw, 4.5);
+          ctx.fillStyle = 'rgba(2, 6, 23, 0.90)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+          ctx.lineWidth = 0.75;
+          ctx.stroke();
+          const fillW = Math.max(3, bw * clamp(node.vital_pct / 100, 0.05, 1));
+          ctx.beginPath();
+          if (typeof ctx.roundRect === 'function') ctx.roundRect(bx, by, fillW, 4.5, 2.2); else ctx.rect(bx, by, fillW, 4.5);
           ctx.fillStyle = node.vital_pct >= 75 ? '#22C55E' : (node.vital_pct >= 50 ? '#F59E0B' : '#EF4444');
-          ctx.fillRect(bx, by, bw * clamp(node.vital_pct / 100, 0.05, 1), 4);
+          ctx.fill();
         }
         if (showMinor && state.overlays.child_count && node.child_count > 0 && unitPx >= 16) {
-          ctx.fillStyle = '#0F172A';
+          const pillW = node.child_count >= 10 ? 22 : 18;
+          const cx0 = px + unitPx * 0.24, cy0 = py + unitPx * 0.16;
+          ctx.beginPath();
+          if (typeof ctx.roundRect === 'function') ctx.roundRect(cx0, cy0, pillW, 13, 6); else ctx.rect(cx0, cy0, pillW, 13);
+          ctx.fillStyle = 'rgba(7, 15, 32, 0.95)';
+          ctx.fill();
           ctx.strokeStyle = '#38BDF8';
           ctx.lineWidth = 1;
-          ctx.fillRect(px + unitPx * 0.25, py + unitPx * 0.18, 18, 12);
-          ctx.strokeRect(px + unitPx * 0.25, py + unitPx * 0.18, 18, 12);
-          ctx.font = '700 9px Inter, system-ui, sans-serif';
-          ctx.fillStyle = '#38BDF8';
+          ctx.stroke();
+          ctx.font = '700 8.5px Inter, system-ui, sans-serif';
+          ctx.fillStyle = '#BAE6FD';
           ctx.textAlign = 'center';
-          ctx.fillText('+' + node.child_count, px + unitPx * 0.25 + 9, py + unitPx * 0.18 + 9);
+          ctx.fillText('+' + node.child_count, cx0 + pillW * 0.5, cy0 + 9.5);
         }
         if (showMinor && state.overlays.mls_badge && node.mls_locked && unitPx >= 18) {
           ctx.font = '700 9px Inter, system-ui, sans-serif';
-          ctx.fillStyle = '#A855F7';
+          ctx.fillStyle = '#C084FC';
           ctx.textAlign = 'center';
-          ctx.fillText('🔒', px - unitPx * 0.42, py - unitPx * 0.35);
+          ctx.fillText('LOCK', px - unitPx * 0.42, py - unitPx * 0.36);
         }
         if (state.groupMask[i]) {
           for (let g = 1; g <= 9; g++) {
@@ -1785,11 +2055,21 @@ def build_world_map_engine_js() -> str:
             }
           }
         }
-        if (state.overlays.labels && (isSel || isHov || unitPx >= 33)) {
-          ctx.font = '700 10px Inter, system-ui, sans-serif';
+        if (state.overlays.labels && (isSel || isHov || unitPx >= 32)) {
+          const lblTxt = node.label.slice(0, 26);
+          ctx.font = '600 10px Inter, system-ui, sans-serif';
+          const lw = (typeof ctx.measureText === 'function' ? ctx.measureText(lblTxt).width : lblTxt.length * 5.8) + 12;
+          const ly = py + unitPx * 0.54 + 2;
+          ctx.beginPath();
+          if (typeof ctx.roundRect === 'function') ctx.roundRect(px - lw * 0.5, ly, lw, 15, 5); else ctx.rect(px - lw * 0.5, ly, lw, 15);
+          ctx.fillStyle = isSel ? 'rgba(15, 23, 42, 0.94)' : 'rgba(2, 6, 23, 0.84)';
+          ctx.fill();
+          ctx.strokeStyle = isSel ? 'rgba(56, 189, 248, 0.65)' : 'rgba(148, 163, 184, 0.25)';
+          ctx.lineWidth = 0.85;
+          ctx.stroke();
           ctx.textAlign = 'center';
           ctx.fillStyle = '#F8FAFC';
-          ctx.fillText(node.label.slice(0, 26), px, py + unitPx * 0.56 + 11);
+          ctx.fillText(lblTxt, px, ly + 10.8);
         }
         ctx.restore();
       }
@@ -1918,13 +2198,36 @@ def build_world_map_engine_js() -> str:
       }
     }
 
+    function syncProjectionUi() {
+      const effProj = normalizeProjectionId(state.projectionMode);
+      const pInfo = PROJECTION_GUIDE[effProj] || PROJECTION_GUIDE.iso_25d;
+      const selEl = getEl('projectionSelect');
+      if (selEl && selEl.value !== effProj) selEl.value = effProj;
+      const relEl = getEl('relevanceBanner');
+      if (relEl) relEl.textContent = pInfo.title + ' — ' + pInfo.relevance;
+      const tbEl = getEl('projectionToolbar');
+      if (tbEl && typeof tbEl.querySelectorAll === 'function') {
+        tbEl.querySelectorAll('button[data-proj]').forEach(btn => {
+          const active = btn.getAttribute('data-proj') === effProj;
+          btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+          btn.tabIndex = active ? 0 : -1;
+        });
+      }
+    }
+
     function setMode(mode) {
       state.layoutMode = (mode === 'domain_squads' || mode === 'graph_layers' || mode === 'cloud_3d') ? mode : 'unit_type';
-      if (state.layoutMode === 'cloud_3d') setProjection('cloud_3d');
+      if (state.layoutMode === 'cloud_3d' && state.projectionMode !== 'orbit_3d') {
+        state.projectionMode = 'orbit_3d';
+        state.camera.goalPitch = 34;
+      }
       if (typeof cfg.getCurrentCatalog === 'function') {
         const cat = cfg.getCurrentCatalog();
         if (cat) setCatalog(cat, false);
+      } else {
+        applyProjectionTargets(typeof requestAnimationFrame !== 'function');
       }
+      syncProjectionUi();
     }
 
     function setLevelFilter(lvl) {
@@ -1939,11 +2242,24 @@ def build_world_map_engine_js() -> str:
     }
 
     function setProjection(proj) {
-      state.projectionMode = proj;
-      if (proj === 'top_2d') state.camera.goalPitch = 88.5;
-      else if (proj === 'cloud_3d') state.camera.goalPitch = 34;
-      else state.camera.goalPitch = 54;
+      const norm = normalizeProjectionId(proj);
+      state.projectionMode = norm;
+      if (norm === 'flat_2d') {
+        state.camera.goalPitch = 89.2;
+        state.camera.goalYaw = 0;
+      } else if (norm === 'orbit_3d') {
+        state.camera.goalPitch = 34;
+      } else {
+        state.camera.goalPitch = 54;
+        state.camera.goalYaw = 0;
+      }
+      const snap = (typeof requestAnimationFrame !== 'function');
+      applyProjectionTargets(snap);
+      syncProjectionUi();
+      renderSelectionHud();
+      if (typeof cfg.onProjectionChange === 'function') cfg.onProjectionChange(norm, PROJECTION_GUIDE[norm]);
       state.dirtyRender = true;
+      return norm;
     }
 
     function setOverlay(name, enabled) {
@@ -2102,6 +2418,7 @@ def build_world_map_engine_js() -> str:
       setLevelFilter: setLevelFilter,
       setStatusFilter: setStatusFilter,
       setProjection: setProjection,
+      syncProjectionUi: syncProjectionUi,
       setOverlay: setOverlay,
       selectClick: selectClick,
       selectMarquee: selectMarquee,
@@ -2137,8 +2454,8 @@ def build_world_map_engine_js() -> str:
     }
 
     let draftLayers = [
-      {shape: 'hex', cx: 32, cy: 32, r: 24, fill: '#0F172A', stroke: '#38BDF8', stroke_width: 2.6},
-      {shape: 'star', cx: 32, cy: 32, r: 12, fill: '#F59E0B', stroke: '#FEF3C7', stroke_width: 1.2}
+      {shape: 'hex', cx: 32, cy: 32, r: 24, fill: '#0F172A', stroke: '#38BDF8', stroke_width: 2.2},
+      {shape: 'diamond', cx: 32, cy: 32, r: 11, fill: '#F59E0B', stroke: '#FEF3C7', stroke_width: 1.2}
     ];
 
     function renderForgePreview() {
@@ -2162,7 +2479,7 @@ def build_world_map_engine_js() -> str:
           if (errEl) errEl.textContent = 'SVG Rejected: ' + err.message;
         }
       } else if (errEl) {
-        errEl.textContent = 'Layered Vector Forge ready (' + draftLayers.length + ' layers).';
+        errEl.textContent = 'Layered Vector Studio ready (' + draftLayers.length + ' layers).';
       }
       const spCanvas = bakeUnitSprite(spec, 64);
       if (spCanvas) pCtx.drawImage(spCanvas, 0, 0, prev.width, prev.height);
@@ -2289,8 +2606,106 @@ def build_world_map_engine_js() -> str:
     return {openForge: openForge, renderForgePreview: renderForgePreview, addLayerFromInputs: addLayerFromInputs, saveForgeUnitType: saveForgeUnitType};
   }
 
+  function bindProjectionToolbar(opts) {
+    if (typeof document === 'undefined') return;
+    const cfg = opts || {};
+    const bar = cfg.toolbarId ? document.getElementById(cfg.toolbarId) : null;
+    const sel = cfg.selectId ? document.getElementById(cfg.selectId) : null;
+    const rel = cfg.relevanceId ? document.getElementById(cfg.relevanceId) : null;
+    const guideTipId = cfg.guideTipId || '';
+    const getCtrl = cfg.getController;
+
+    function previewRelevance(projKey) {
+      const info = PROJECTION_GUIDE[normalizeProjectionId(projKey)];
+      if (rel && info) rel.textContent = info.title + ' — ' + info.relevance;
+    }
+
+    if (bar && typeof bar.querySelectorAll === 'function') {
+      const btns = Array.from(bar.querySelectorAll('button[data-proj]'));
+      btns.forEach(btn => {
+        const p = typeof btn.getAttribute === 'function' ? btn.getAttribute('data-proj') : '';
+        btn.onclick = () => {
+          const ctrl = typeof getCtrl === 'function' ? getCtrl() : null;
+          if (ctrl) ctrl.setProjection(p);
+          if (sel) sel.value = normalizeProjectionId(p);
+          previewRelevance(p);
+        };
+        if (typeof btn.addEventListener === 'function') {
+          btn.addEventListener('pointerenter', () => previewRelevance(p));
+          btn.addEventListener('focus', () => previewRelevance(p));
+        }
+      });
+      if (typeof bar.addEventListener === 'function') {
+        bar.addEventListener('pointerleave', () => {
+          const ctrl = typeof getCtrl === 'function' ? getCtrl() : null;
+          if (ctrl && typeof ctrl.syncProjectionUi === 'function') ctrl.syncProjectionUi();
+        });
+      }
+
+      /* Native focusgroup roving tabindex fallback for Firefox/Safari */
+      if (typeof HTMLElement !== 'undefined' && !('focusGroup' in HTMLElement.prototype) && btns.length && typeof bar.addEventListener === 'function') {
+        btns.forEach((b, idx) => {
+          const pressed = typeof b.getAttribute === 'function' && b.getAttribute('aria-pressed') === 'true';
+          b.tabIndex = pressed ? 0 : (idx === 0 ? 0 : -1);
+        });
+        bar.addEventListener('focusin', ev => {
+          if (btns.includes(ev.target)) btns.forEach(b => { b.tabIndex = (b === ev.target ? 0 : -1); });
+        });
+        bar.addEventListener('keydown', ev => {
+          const cur = btns.indexOf(document.activeElement);
+          if (cur === -1) return;
+          const dir = (typeof getComputedStyle === 'function' && getComputedStyle(bar).direction === 'rtl') ? -1 : 1;
+          let nxt = -1;
+          if (ev.key === 'ArrowRight') nxt = (cur + dir + btns.length) % btns.length;
+          else if (ev.key === 'ArrowLeft') nxt = (cur - dir + btns.length) % btns.length;
+          else if (ev.key === 'Home') nxt = 0;
+          else if (ev.key === 'End') nxt = btns.length - 1;
+          if (nxt >= 0) {
+            if (ev.preventDefault) ev.preventDefault();
+            btns[nxt].focus();
+            btns[nxt].click();
+          }
+        });
+      }
+    }
+
+    if (sel) {
+      sel.onchange = ev => {
+        const ctrl = typeof getCtrl === 'function' ? getCtrl() : null;
+        if (ctrl) ctrl.setProjection(ev.target.value);
+        previewRelevance(ev.target.value);
+      };
+    }
+
+    /* Wire accessible toggletip popover sync and hint->auto fallback */
+    if (guideTipId && typeof document.getElementById === 'function') {
+      const tip = document.getElementById(guideTipId);
+      const trigger = typeof document.querySelector === 'function' ? document.querySelector('[popovertarget="' + guideTipId + '"]') : null;
+      if (tip) {
+        if (typeof document.createElement === 'function' && typeof tip.setAttribute === 'function') {
+          const probe = document.createElement('div');
+          try { probe.popover = 'hint'; } catch (_e) {}
+          if (probe.popover !== 'hint') {
+            tip.setAttribute('popover', 'auto');
+          }
+        }
+        if (typeof tip.addEventListener === 'function') {
+          tip.addEventListener('toggle', ev => {
+            if (trigger && typeof trigger.setAttribute === 'function') {
+              trigger.setAttribute('aria-expanded', (ev && ev.newState === 'open') ? 'true' : 'false');
+            }
+          });
+        }
+      }
+    }
+    const ctrl = typeof getCtrl === 'function' ? getCtrl() : null;
+    if (ctrl && typeof ctrl.syncProjectionUi === 'function') ctrl.syncProjectionUi();
+  }
+
   globalScope.OpsCryerWorldMap = {
     BUILTIN_UNIT_TYPES: BUILTIN_UNIT_TYPES,
+    PROJECTION_GUIDE: PROJECTION_GUIDE,
+    normalizeProjectionId: normalizeProjectionId,
     sanitizeClientSvg: sanitizeClientSvg,
     resolveClientNodeUnitType: resolveClientNodeUnitType,
     buildClientWorldLayout: buildClientWorldLayout,
@@ -2298,18 +2713,22 @@ def build_world_map_engine_js() -> str:
     unprojectGroundPoint: unprojectGroundPoint,
     computeCameraTrapezoid: computeCameraTrapezoid,
     createWorldMapController: createWorldMapController,
-    initForgeDialog: initForgeDialog
+    initForgeDialog: initForgeDialog,
+    bindProjectionToolbar: bindProjectionToolbar
   };
 })(typeof window !== 'undefined' ? window : globalThis);
 """.strip()
-    return template.replace("__BUILTIN_UNIT_TYPES__", builtin_types_json.replace("</", "<\\/"))
+    return (
+        template.replace("__BUILTIN_UNIT_TYPES__", builtin_types_json.replace("</", "<\\/"))
+        .replace("__PROJECTION_GUIDE__", projection_guide_json.replace("</", "<\\/"))
+    )
 
 
 def render_world_map_html(
     catalog: Mapping[str, Any] | None = None,
     default_api_base: str = "",
 ) -> str:
-    """Render the standalone 2.5D Warcraft III / RTS Knowledge Graph World Map HTML application."""
+    """Render the standalone 2D / 2.5D / 3D Spatial Knowledge Graph HTML application."""
     if catalog is None:
         from opscryer_browser import build_standalone_demo_dataset
 
@@ -2344,7 +2763,7 @@ def render_world_map_html(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>OpsCryer World Map — 2.5D Warcraft III RTS Knowledge Graph</title>
+  <title>OpsCryer Spatial Topology — 2D / 2.5D / 3D Knowledge Graph</title>
   <style>
     :root {
       --bg: #040813;
@@ -2378,7 +2797,7 @@ def render_world_map_html(
       flex-wrap: wrap;
       padding: 0.45rem 0.9rem;
       background: linear-gradient(180deg, var(--panel-elevated) 0%, var(--panel) 100%);
-      border-bottom: 2px solid var(--border);
+      border-bottom: 1px solid var(--border);
     }
     .wm-row { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }
     button, select, input, textarea {
@@ -2390,8 +2809,91 @@ def render_world_map_html(
       font-size: 0.73rem;
       font-family: inherit;
     }
-    button { cursor: pointer; font-weight: 700; border-color: var(--cyan); }
-    button:hover { background: rgba(56, 189, 248, 0.2); }
+    button { cursor: pointer; font-weight: 700; border-color: var(--cyan); min-inline-size: 28px; min-block-size: 28px; }
+    button:focus-visible, select:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+    @media (hover: hover) {
+      button:hover { background: rgba(56, 189, 248, 0.2); }
+    }
+    @media (pointer: coarse) {
+      .proj-seg-btn { min-block-size: 36px; min-inline-size: 44px; }
+    }
+    .proj-segmented-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 8px;
+      background: #060C19;
+      border: 1px solid #26354D;
+    }
+    .proj-seg-btn {
+      position: relative;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      padding: 0.24rem 0.55rem;
+      font-size: 0.71rem;
+      border-radius: 6px;
+    }
+    .proj-seg-btn[aria-pressed="true"] {
+      background: rgba(56, 189, 248, 0.2);
+      border-color: var(--cyan);
+      color: var(--text);
+    }
+    .proj-seg-btn[aria-pressed="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 4px 1px;
+      border-block-end: 2px solid var(--amber);
+    }
+    @media (forced-colors: active) {
+      .proj-seg-btn[aria-pressed="true"] {
+        background: Highlight;
+        color: HighlightText;
+        border-color: ButtonText;
+      }
+    }
+    .proj-relevance-strip {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      padding: 0.26rem 0.9rem;
+      background: rgba(7, 13, 27, 0.94);
+      border-bottom: 1px solid #1E293B;
+      font-size: 0.7rem;
+      color: #CBD5E1;
+    }
+    #wm-proj-guide-tip {
+      background: #0B1222;
+      color: var(--text);
+      border: 1px solid var(--cyan);
+      border-radius: 8px;
+      padding: 0.65rem 0.8rem;
+      max-width: 410px;
+      font-size: 0.72rem;
+      line-height: 1.45;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.65);
+    }
+    @supports (position-area: block-end) {
+      [popover].anchored-guide-tip {
+        inset: auto;
+        margin: 0.25rem 0 0 0;
+        position-area: block-end span-inline-end;
+        position-try-fallbacks: flip-block, flip-inline;
+      }
+    }
+    @supports not (position-area: block-end) {
+      [popover].anchored-guide-tip {
+        position: fixed;
+        inset: 4.2rem 1rem auto auto;
+        margin: 0;
+      }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .proj-seg-btn { transition: background-color 140ms ease, color 140ms ease; }
+    }
     a.wm-nav-link {
       color: var(--cyan);
       text-decoration: none;
@@ -2511,79 +3013,98 @@ __WORKSPACE_LAYOUT_CSS__
     <div class="wm-row">
       <a class="wm-nav-link" href="/?view=local_links">🔗 Local Links</a>
       <a class="wm-nav-link" href="/?view=boxes">📦 Layer Boxes</a>
-      <strong>🗺️ 2.5D Warcraft III / RTS Knowledge Graph World Map</strong>
+      <strong>🌐 OpsCryer Spatial Topology</strong>
       <span class="wm-badge" id="wm-fps-pill">⚡ 60 FPS</span>
     </div>
     <div class="wm-row">
-      <select id="wm-layout-mode" aria-label="World Map Grouping">
-        <option value="unit_type">Group: By Unit Type</option>
+      <select id="wm-layout-mode" aria-label="Spatial Grouping">
+        <option value="unit_type">Group: By Node Type</option>
         <option value="graph_layers">Group: 7-Level Stack (Project → Contract)</option>
-        <option value="domain_squads">Group: Domain Squads</option>
-        <option value="cloud_3d">Group: 3D Orbital Cloud</option>
+        <option value="domain_squads">Group: By Ecosystem Domain</option>
+        <option value="cloud_3d">Group: Orbital Constellation</option>
       </select>
-      <select id="wm-projection-mode" aria-label="Camera Projection">
-        <option value="wc3_25d">Camera: 2.5D WC3 Tactical</option>
-        <option value="top_2d">Camera: Top-Down Strategic</option>
-        <option value="cloud_3d">Camera: 3D Cloud Orbit</option>
+      <div id="wm-proj-toolbar" class="proj-segmented-bar" role="toolbar" focusgroup="toolbar wrap" aria-label="Spatial Projection Mode" aria-controls="wm-canvas">
+        <div role="group" aria-label="Dimensions" style="display:inline-flex;gap:2px;">
+          <button type="button" class="proj-seg-btn" data-proj="flat_2d" aria-pressed="false" title="Orthographic flat layout for schematic audits & exact box selection">2D Schematic</button>
+          <button type="button" class="proj-seg-btn" data-proj="iso_25d" aria-pressed="true" title="Elevated architectural plane showing tier height anchored to ground sectors">2.5D Elevation</button>
+          <button type="button" class="proj-seg-btn" data-proj="orbit_3d" aria-pressed="false" title="Spherical Z-depth cloud for dense hub exploration & multi-angle orbit">3D Volumetric</button>
+        </div>
+      </div>
+      <select id="wm-projection-mode" aria-label="Projection Preset">
+        <option value="iso_25d">Projection: 2.5D Elevation</option>
+        <option value="flat_2d">Projection: 2D Schematic</option>
+        <option value="orbit_3d">Projection: 3D Volumetric</option>
       </select>
-      <button type="button" id="wm-scale-600-btn">🚀 600 Units</button>
-      <button type="button" id="wm-scale-1500-btn">🌌 1500 Units</button>
-      <button type="button" id="wm-open-forge-btn" style="border-color:var(--amber);color:var(--amber);">🎨 Unit Type &amp; Icon Forge</button>
+      <button type="button" interestfor="wm-proj-guide-tip" popovertarget="wm-proj-guide-tip" popovertargetaction="show" aria-expanded="false" aria-label="Projection mode guide" style="border-color:var(--muted);color:var(--cyan);">? Guide</button>
+      <div id="wm-proj-guide-tip" class="anchored-guide-tip" popover="hint" role="tooltip">
+        <strong style="color:var(--amber);">When to use each projection (same dataset):</strong>
+        <div style="margin-top:0.25rem;"><strong>2D Schematic:</strong> Best for flat dependency audits, alignment, and marquee selection with zero foreshortening.</div>
+        <div><strong>2.5D Elevation:</strong> Best for separating vertical system tiers (Hardware → Cluster → Service → Root) above ground sectors.</div>
+        <div><strong>3D Volumetric:</strong> Best for untangling high-node-count clusters across Z-depth with orbit rotation (Alt/Right-Drag or Q/E).</div>
+      </div>
+      <button type="button" id="wm-scale-600-btn">600 Nodes</button>
+      <button type="button" id="wm-scale-1500-btn">1500 Nodes</button>
+      <button type="button" id="wm-open-forge-btn" style="border-color:var(--amber);color:var(--amber);">🧩 Node Studio</button>
     </div>
   </header>
 
+  <div class="proj-relevance-strip">
+    <span id="wm-proj-relevance" role="status">2.5D Architectural Elevation — Best for reading vertical architecture tiers anchored cleanly onto ground sectors.</span>
+    <span style="color:var(--muted);">Same active dataset across 2D, 2.5D &amp; 3D</span>
+  </div>
+
   <main id="wm-stage-container">
-    <canvas id="wm-canvas" aria-label="2.5D RTS Knowledge Graph Canvas"></canvas>
+    <canvas id="wm-canvas" aria-label="2D / 2.5D / 3D Spatial Knowledge Graph Canvas"></canvas>
   </main>
 
-  <section class="wm-hud-strip" aria-label="Minor Overlays and Control Groups">
+  <section class="wm-hud-strip" aria-label="Overlays and Selection Groups">
     <div class="wm-row">
       <span id="wm-status-line" style="color:var(--cyan);font-weight:700;">Ready</span>
-      <span style="color:var(--muted);">| Hold [Alt] for vitals peek</span>
+      <span style="color:var(--muted);">| Hold [Alt] for metrics peek</span>
     </div>
     <div class="wm-row" id="wm-control-group-tabs"></div>
     <div class="wm-row">
-      <label><input type="checkbox" id="wm-ov-health" checked="checked" /> Vitals</label>
-      <label><input type="checkbox" id="wm-ov-children" checked="checked" /> Child Pips</label>
-      <label><input type="checkbox" id="wm-ov-beams" checked="checked" /> Beams</label>
+      <label><input type="checkbox" id="wm-ov-health" checked="checked" /> Health</label>
+      <label><input type="checkbox" id="wm-ov-children" checked="checked" /> Links Badge</label>
+      <label><input type="checkbox" id="wm-ov-beams" checked="checked" /> Dependencies</label>
       <label><input type="checkbox" id="wm-ov-alerts" checked="checked" /> Alerts</label>
-      <button type="button" id="wm-isolate-btn">🔍 Isolate Group</button>
-      <button type="button" id="wm-fit-btn">🗺️ Fit World</button>
+      <button type="button" id="wm-isolate-btn">Isolate Selection</button>
+      <button type="button" id="wm-fit-btn">Fit View</button>
     </div>
   </section>
 
   <footer class="wm-console" id="wm-footer-console">
     <section class="wm-box" id="wm-minimap-box">
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong style="font-size:0.68rem;color:var(--amber);">TRAPEZOIDAL MINIMAP</strong>
+        <strong style="font-size:0.68rem;color:var(--amber);">VIEWPORT MINIMAP</strong>
         <span style="font-size:0.63rem;color:var(--muted);">Click / Drag Pan</span>
       </div>
       <canvas id="wm-minimap" width="220" height="105"></canvas>
     </section>
     <section class="wm-box" id="wm-squad-box">
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong style="font-size:0.68rem;color:var(--cyan);">SELECTED SQUAD • 7-LEVEL BREAKDOWN &amp; PORTRAITS</strong>
-        <span style="font-size:0.63rem;color:var(--muted);">[Tab] Subgroup • Ctrl+1..9 Group</span>
+        <strong style="font-size:0.68rem;color:var(--cyan);">ACTIVE SELECTION • 7-LEVEL BREAKDOWN &amp; NODES</strong>
+        <span style="font-size:0.63rem;color:var(--muted);">[Tab] Cycle Type • Ctrl+1..9 Pin Group</span>
       </div>
-      <div id="wm-selection-level-stats" class="kg-level-stats-row" aria-label="Selected Units 7-Level Breakdown"></div>
+      <div id="wm-selection-level-stats" class="kg-level-stats-row" aria-label="Selected Nodes 7-Level Breakdown"></div>
       <div id="wm-group-grid"></div>
     </section>
     <section class="wm-box" id="wm-cmd-box">
-      <strong style="font-size:0.68rem;color:var(--amber);">TACTICAL GROUP COMMANDS</strong>
+      <strong style="font-size:0.68rem;color:var(--amber);">QUICK ACTIONS</strong>
       <div class="wm-cmd-grid">
         <button type="button" id="wm-cmd-focus"><strong>[F] Focus</strong></button>
         <button type="button" id="wm-cmd-fit"><strong>[Space] Fit</strong></button>
-        <button type="button" id="wm-cmd-sub"><strong>[Tab] Subgroup</strong></button>
-        <button type="button" id="wm-cmd-assign"><strong>🎨 Assign Type</strong></button>
-        <button type="button" id="wm-cmd-isolate"><strong>🔍 Isolate</strong></button>
-        <button type="button" id="wm-cmd-open-url"><strong>↗ Primary URL</strong></button>
+        <button type="button" id="wm-cmd-sub"><strong>[Tab] Cycle</strong></button>
+        <button type="button" id="wm-cmd-assign"><strong>🧩 Node Type</strong></button>
+        <button type="button" id="wm-cmd-isolate"><strong>Isolate</strong></button>
+        <button type="button" id="wm-cmd-open-url"><strong>↗ Open URL</strong></button>
       </div>
     </section>
   </footer>
 
   <dialog id="wm-unit-forge-dialog" closedby="any" aria-labelledby="wm-unit-forge-title">
     <div style="display:flex;justify-content:space-between;align-items:center;">
-      <h2 id="wm-unit-forge-title" style="margin:0;font-size:1rem;color:var(--amber);">🎨 Dynamic Unit Type &amp; Complex Icon Forge</h2>
+      <h2 id="wm-unit-forge-title" style="margin:0;font-size:1rem;color:var(--amber);">🧩 Node Type &amp; Vector Icon Studio</h2>
       <form method="dialog"><button type="submit" value="cancel">✕ Close</button></form>
     </div>
     <div class="wm-row" style="gap:0.75rem;">
@@ -2638,7 +3159,10 @@ __WORKSPACE_LAYOUT_JS__
       levelStats: 'wm-selection-level-stats',
       groupTabs: 'wm-control-group-tabs',
       statusLine: 'wm-status-line',
-      fpsPill: 'wm-fps-pill'
+      fpsPill: 'wm-fps-pill',
+      projectionToolbar: 'wm-proj-toolbar',
+      projectionSelect: 'wm-projection-mode',
+      relevanceBanner: 'wm-proj-relevance'
     },
     getCurrentCatalog: () => currentCatalog
   });
@@ -2647,9 +3171,21 @@ __WORKSPACE_LAYOUT_JS__
 
   const forge = window.OpsCryerWorldMap.initForgeDialog('wm-unit-forge-dialog', () => ctrl, API_BASE);
   const byId = id => document.getElementById(id);
+  const qsProj = (typeof window !== 'undefined' && window.location && window.location.search)
+    ? (new URLSearchParams(window.location.search).get('proj') || new URLSearchParams(window.location.search).get('projection') || '')
+    : '';
+  if (qsProj) ctrl.setProjection(qsProj);
+  if (window.OpsCryerWorldMap.bindProjectionToolbar) {
+    window.OpsCryerWorldMap.bindProjectionToolbar({
+      toolbarId: 'wm-proj-toolbar',
+      selectId: 'wm-projection-mode',
+      relevanceId: 'wm-proj-relevance',
+      guideTipId: 'wm-proj-guide-tip',
+      getController: () => ctrl
+    });
+  }
 
   if (byId('wm-layout-mode')) byId('wm-layout-mode').onchange = ev => ctrl.setMode(ev.target.value);
-  if (byId('wm-projection-mode')) byId('wm-projection-mode').onchange = ev => ctrl.setProjection(ev.target.value);
   if (byId('wm-scale-600-btn')) byId('wm-scale-600-btn').onclick = async () => {
     const r = await fetch((API_BASE || '') + '/api/v1/world-map/layout?mode=' + encodeURIComponent(ctrl.getState().layoutMode) + '&nodes=600');
     if (r.ok) { const lay = await r.json(); ctrl.applyLayout(lay); }

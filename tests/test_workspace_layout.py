@@ -163,13 +163,25 @@ assert.strictEqual(iframeResolved.panels.currencies_bar, false);
 assert.strictEqual(iframeResolved.panels.command_card, false);
 assert.strictEqual(iframeResolved.panels.minimap, true);
 
-/* 2. URL ?hide= and ?show= and ?view=world_map overrides work deterministically */
+/* 2. URL ?hide= and ?show= and ?view=world_map overrides + spatial projection shortcuts work deterministically */
 const customResolved = wl.resolveInitialLayout('?preset=full&hide=portal_nav,command_card&show=swarm_c2&view=world_map', false, null);
 assert.strictEqual(customResolved.preset, 'custom');
 assert.strictEqual(customResolved.panels.portal_nav, false);
 assert.strictEqual(customResolved.panels.command_card, false);
 assert.strictEqual(customResolved.panels.swarm_c2, true);
 assert.strictEqual(customResolved.initialView, 'world_map');
+assert.strictEqual(customResolved.initialProjection, null);
+
+const spatial2d = wl.resolveInitialLayout('?view=spatial_2d', false, null);
+assert.strictEqual(spatial2d.initialView, 'world_map');
+assert.strictEqual(spatial2d.initialProjection, 'flat_2d');
+
+const spatial3d = wl.resolveInitialLayout('?view=spatial_3d', false, null);
+assert.strictEqual(spatial3d.initialView, 'world_map');
+assert.strictEqual(spatial3d.initialProjection, 'orbit_3d');
+
+const projQuery = wl.resolveInitialLayout('?proj=2.5d', false, null);
+assert.strictEqual(projQuery.initialProjection, 'iso_25d');
 
 /* 3. Controller toggles update DOM attributes, footer grid columns, and localStorage */
 let activeView = 'boxes';
@@ -206,6 +218,18 @@ ctrl.applyPreset('minimal');
 assert.strictEqual(attrs['data-panel-portal-nav'], 'off');
 assert.strictEqual(attrs['data-panel-layer-ribbon'], 'off');
 assert.strictEqual(attrs['data-panel-bottom-console'], 'off');
+
+/* Initial projection hook fires when URL specifies ?view=spatial_3d */
+let capturedProj = null;
+wl.createWorkspaceLayoutController({
+  footerId: 'rts-bottom-perimeter-console',
+  pageMode: 'browser',
+  search: '?view=spatial_3d',
+  inIframe: false,
+  setActiveView: v => { activeView = v; },
+  setInitialProjection: p => { capturedProj = p; }
+});
+assert.strictEqual(capturedProj, 'orbit_3d');
 console.log('NODE_WORKSPACE_LAYOUT_OK');
 """
         with tempfile.TemporaryDirectory() as tmpdir:

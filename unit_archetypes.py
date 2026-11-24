@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Dynamic RTS/TBS unit archetypes, layered icon specs, and strict SVG geometry sanitizer."""
+"""Dynamic Spatial Graph node archetypes, vector SVG schematics, and strict geometry sanitizer."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ _DEFAULT_OVERLAYS = ["health_bar", "child_count", "alert_pulse"]
 BUILTIN_UNIT_TYPES: dict[str, dict[str, Any]] = {
     "citadel_root": {
         "type_id": "citadel_root",
-        "display_name": "Command Citadel",
+        "display_name": "System Root",
         "category": "command",
         "color_primary": "#38BDF8",
         "color_accent": "#F59E0B",
@@ -61,22 +61,22 @@ BUILTIN_UNIT_TYPES: dict[str, dict[str, Any]] = {
         "z_elevation": 90,
         "formation": "ring",
         "priority": 100,
-        "silhouette": "hex_citadel",
+        "silhouette": "root_hub",
         "match_kinds": ["company_root"],
         "match_domains": [],
         "match_prefixes": ["root-", "cluster-home"],
         "minor_overlays": ["health_bar", "child_count", "alert_pulse", "dependency_beam"],
         "builtin": True,
         "icon_layers": [
-            {"shape": "hex", "cx": 32, "cy": 32, "r": 27, "fill": "#0B1222", "stroke": "#38BDF8", "stroke_width": 3.0},
-            {"shape": "hex", "cx": 32, "cy": 32, "r": 20, "fill": "#162447", "stroke": "#F59E0B", "stroke_width": 2.0},
-            {"shape": "star", "cx": 32, "cy": 32, "r": 12, "fill": "#F59E0B", "stroke": "#FEF3C7", "stroke_width": 1.2},
-            {"shape": "circle", "cx": 32, "cy": 32, "r": 4.5, "fill": "#38BDF8"},
+            {"shape": "hex", "cx": 32, "cy": 32, "r": 27, "fill": "#0B1222", "stroke": "#38BDF8", "stroke_width": 2.8},
+            {"shape": "ring", "cx": 32, "cy": 32, "r": 18, "stroke": "#F59E0B", "stroke_width": 2.0},
+            {"shape": "diamond", "cx": 32, "cy": 32, "r": 9, "fill": "#F59E0B", "stroke": "#FEF3C7", "stroke_width": 1.2},
+            {"shape": "circle", "cx": 32, "cy": 32, "r": 3.5, "fill": "#0F172A"},
         ],
     },
     "guild_team": {
         "type_id": "guild_team",
-        "display_name": "Engineering Garrison",
+        "display_name": "Engineering Team",
         "category": "org",
         "color_primary": "#60A5FA",
         "color_accent": "#93C5FD",
@@ -84,21 +84,21 @@ BUILTIN_UNIT_TYPES: dict[str, dict[str, Any]] = {
         "z_elevation": 65,
         "formation": "hex",
         "priority": 90,
-        "silhouette": "shield_crest",
+        "silhouette": "team_mesh",
         "match_kinds": ["company_team", "team", "group", "department"],
         "match_domains": [],
         "match_prefixes": ["team-", "dept-", "pillar-"],
         "minor_overlays": list(_DEFAULT_OVERLAYS),
         "builtin": True,
         "icon_layers": [
-            {"shape": "shield", "cx": 32, "cy": 32, "r": 24, "fill": "#0F1E3A", "stroke": "#60A5FA", "stroke_width": 2.8},
-            {"shape": "diamond", "cx": 32, "cy": 30, "r": 12, "fill": "#2563EB", "stroke": "#93C5FD", "stroke_width": 1.6},
-            {"shape": "circle", "cx": 32, "cy": 30, "r": 4.5, "fill": "#F8FAFC"},
+            {"shape": "hex", "cx": 32, "cy": 32, "r": 24, "fill": "#0F1E3A", "stroke": "#60A5FA", "stroke_width": 2.4},
+            {"shape": "triangle", "cx": 32, "cy": 33, "r": 13, "fill": "#1D4ED8", "stroke": "#93C5FD", "stroke_width": 1.6},
+            {"shape": "circle", "cx": 32, "cy": 32, "r": 4.2, "fill": "#F8FAFC"},
         ],
     },
     "ai_construct": {
         "type_id": "ai_construct",
-        "display_name": "Autonomous AI Unit",
+        "display_name": "AI Agent Runtime",
         "category": "ai",
         "color_primary": "#22C55E",
         "color_accent": "#86EFAC",
@@ -106,23 +106,21 @@ BUILTIN_UNIT_TYPES: dict[str, dict[str, Any]] = {
         "z_elevation": 58,
         "formation": "orbital",
         "priority": 85,
-        "silhouette": "drone_octa",
+        "silhouette": "agent_core",
         "match_kinds": ["ai_agent_unit"],
         "match_domains": ["ai_agents"],
         "match_prefixes": ["unit-", "swarm-"],
         "minor_overlays": ["health_bar", "child_count", "alert_pulse", "dependency_beam"],
         "builtin": True,
         "icon_layers": [
-            {"shape": "ring", "cx": 32, "cy": 32, "r": 24, "stroke": "#22C55E", "stroke_width": 2.5},
-            {"shape": "diamond", "cx": 32, "cy": 32, "r": 17, "fill": "#052E16", "stroke": "#86EFAC", "stroke_width": 2.0},
-            {"shape": "circle", "cx": 32, "cy": 32, "r": 7, "fill": "#22C55E"},
-            {"shape": "circle", "cx": 32, "cy": 11, "r": 3, "fill": "#86EFAC"},
-            {"shape": "circle", "cx": 32, "cy": 53, "r": 3, "fill": "#86EFAC"},
+            {"shape": "ring", "cx": 32, "cy": 32, "r": 24, "stroke": "#22C55E", "stroke_width": 2.4},
+            {"shape": "diamond", "cx": 32, "cy": 32, "r": 16, "fill": "#052E16", "stroke": "#86EFAC", "stroke_width": 2.0},
+            {"shape": "circle", "cx": 32, "cy": 32, "r": 6.5, "fill": "#22C55E"},
         ],
     },
     "forge_project": {
         "type_id": "forge_project",
-        "display_name": "Project Foundry",
+        "display_name": "Project Repository",
         "category": "code",
         "color_primary": "#A855F7",
         "color_accent": "#D8B4FE",
@@ -130,21 +128,21 @@ BUILTIN_UNIT_TYPES: dict[str, dict[str, Any]] = {
         "z_elevation": 48,
         "formation": "grid",
         "priority": 80,
-        "silhouette": "anvil_diamond",
+        "silhouette": "repo_module",
         "match_kinds": ["engineering_project", "backstage_component", "cli_tool"],
         "match_domains": ["company_org"],
         "match_prefixes": ["proj-", "tool-", "portal-"],
         "minor_overlays": list(_DEFAULT_OVERLAYS),
         "builtin": True,
         "icon_layers": [
-            {"shape": "diamond", "cx": 32, "cy": 32, "r": 24, "fill": "#1E1035", "stroke": "#A855F7", "stroke_width": 2.6},
-            {"shape": "rect", "cx": 32, "cy": 32, "w": 20, "h": 14, "fill": "#6B21A8", "stroke": "#D8B4FE", "stroke_width": 1.5},
+            {"shape": "rect", "cx": 32, "cy": 32, "w": 40, "h": 34, "fill": "#1E1035", "stroke": "#A855F7", "stroke_width": 2.4},
+            {"shape": "diamond", "cx": 32, "cy": 32, "r": 11, "fill": "#7E22CE", "stroke": "#D8B4FE", "stroke_width": 1.5},
             {"shape": "circle", "cx": 32, "cy": 32, "r": 4, "fill": "#F3E8FF"},
         ],
     },
     "k8s_nexus": {
         "type_id": "k8s_nexus",
-        "display_name": "K8s Warp Nexus",
+        "display_name": "Cluster Workload",
         "category": "cluster",
         "color_primary": "#06B6D4",
         "color_accent": "#67E8F9",
@@ -152,7 +150,7 @@ BUILTIN_UNIT_TYPES: dict[str, dict[str, Any]] = {
         "z_elevation": 30,
         "formation": "hex",
         "priority": 75,
-        "silhouette": "nexus_star",
+        "silhouette": "cluster_hex",
         "match_kinds": [
             "kubernetes_deployment",
             "k8s_deployment",
@@ -165,14 +163,14 @@ BUILTIN_UNIT_TYPES: dict[str, dict[str, Any]] = {
         "minor_overlays": list(_DEFAULT_OVERLAYS),
         "builtin": True,
         "icon_layers": [
-            {"shape": "hex", "cx": 32, "cy": 32, "r": 24, "fill": "#082F49", "stroke": "#06B6D4", "stroke_width": 2.5},
+            {"shape": "hex", "cx": 32, "cy": 32, "r": 24, "fill": "#082F49", "stroke": "#06B6D4", "stroke_width": 2.4},
             {"shape": "ring", "cx": 32, "cy": 32, "r": 15, "stroke": "#67E8F9", "stroke_width": 2.0},
-            {"shape": "triangle", "cx": 32, "cy": 31, "r": 9, "fill": "#22D3EE"},
+            {"shape": "circle", "cx": 32, "cy": 32, "r": 6.5, "fill": "#22D3EE"},
         ],
     },
     "gateway_sentinel": {
         "type_id": "gateway_sentinel",
-        "display_name": "Ingress Sentinel",
+        "display_name": "Ingress Gateway",
         "category": "network",
         "color_primary": "#818CF8",
         "color_accent": "#C7D2FE",
@@ -180,21 +178,21 @@ BUILTIN_UNIT_TYPES: dict[str, dict[str, Any]] = {
         "z_elevation": 42,
         "formation": "ring",
         "priority": 72,
-        "silhouette": "gate_arch",
+        "silhouette": "ingress_prism",
         "match_kinds": ["kubernetes_ingress", "kubernetes_service"],
         "match_domains": [],
         "match_prefixes": ["ing-", "svc-", "k8s/Ingress", "k8s/Service"],
         "minor_overlays": ["health_bar", "child_count", "dependency_beam"],
         "builtin": True,
         "icon_layers": [
-            {"shape": "ring", "cx": 32, "cy": 32, "r": 23, "fill": "#1E1B4B", "stroke": "#818CF8", "stroke_width": 2.6},
-            {"shape": "cross", "cx": 32, "cy": 32, "r": 15, "stroke": "#C7D2FE", "stroke_width": 2.4},
+            {"shape": "ring", "cx": 32, "cy": 32, "r": 23, "fill": "#1E1B4B", "stroke": "#818CF8", "stroke_width": 2.4},
+            {"shape": "cross", "cx": 32, "cy": 32, "r": 15, "stroke": "#C7D2FE", "stroke_width": 2.2},
             {"shape": "circle", "cx": 32, "cy": 32, "r": 5.5, "fill": "#A5B4FC"},
         ],
     },
     "codex_process": {
         "type_id": "codex_process",
-        "display_name": "Tactical Codex",
+        "display_name": "Operating Process",
         "category": "process",
         "color_primary": "#14B8A6",
         "color_accent": "#5EEAD4",
@@ -202,21 +200,21 @@ BUILTIN_UNIT_TYPES: dict[str, dict[str, Any]] = {
         "z_elevation": 38,
         "formation": "grid",
         "priority": 70,
-        "silhouette": "scroll_pill",
+        "silhouette": "workflow_dag",
         "match_kinds": ["operational_process"],
         "match_domains": ["processes_workflows", "security_governance"],
         "match_prefixes": ["proc-"],
         "minor_overlays": ["health_bar", "child_count", "mls_badge"],
         "builtin": True,
         "icon_layers": [
-            {"shape": "pill", "cx": 32, "cy": 32, "w": 42, "h": 30, "fill": "#042F2E", "stroke": "#14B8A6", "stroke_width": 2.4},
+            {"shape": "pill", "cx": 32, "cy": 32, "w": 42, "h": 30, "fill": "#042F2E", "stroke": "#14B8A6", "stroke_width": 2.2},
             {"shape": "rect", "cx": 32, "cy": 28, "w": 22, "h": 4, "fill": "#5EEAD4"},
             {"shape": "rect", "cx": 32, "cy": 36, "w": 16, "h": 4, "fill": "#2DD4BF"},
         ],
     },
     "knowledge_tome": {
         "type_id": "knowledge_tome",
-        "display_name": "Knowledge Tome",
+        "display_name": "Runbook & Spec",
         "category": "knowledge",
         "color_primary": "#0EA5E9",
         "color_accent": "#7DD3FC",
@@ -224,21 +222,21 @@ BUILTIN_UNIT_TYPES: dict[str, dict[str, Any]] = {
         "z_elevation": 34,
         "formation": "grid",
         "priority": 65,
-        "silhouette": "tome_book",
+        "silhouette": "spec_blueprint",
         "match_kinds": ["knowledge_article"],
         "match_domains": [],
         "match_prefixes": ["kb-"],
         "minor_overlays": ["health_bar", "child_count", "mls_badge"],
         "builtin": True,
         "icon_layers": [
-            {"shape": "rect", "cx": 32, "cy": 32, "w": 36, "h": 42, "fill": "#0C4A6E", "stroke": "#0EA5E9", "stroke_width": 2.4},
+            {"shape": "rect", "cx": 32, "cy": 32, "w": 36, "h": 42, "fill": "#0C4A6E", "stroke": "#0EA5E9", "stroke_width": 2.2},
             {"shape": "rect", "cx": 22, "cy": 32, "w": 4, "h": 32, "fill": "#7DD3FC"},
             {"shape": "diamond", "cx": 36, "cy": 32, "r": 7, "fill": "#38BDF8"},
         ],
     },
     "compute_reactor": {
         "type_id": "compute_reactor",
-        "display_name": "Compute & GPU Reactor",
+        "display_name": "Compute & GPU Node",
         "category": "hardware",
         "color_primary": "#F59E0B",
         "color_accent": "#FDE68A",
@@ -246,16 +244,16 @@ BUILTIN_UNIT_TYPES: dict[str, dict[str, Any]] = {
         "z_elevation": 12,
         "formation": "hex",
         "priority": 60,
-        "silhouette": "reactor_ring",
+        "silhouette": "compute_blade",
         "match_kinds": ["physical_hardware", "hardware_node"],
         "match_domains": ["hardware_topology"],
         "match_prefixes": ["hw-", "k8s/Node"],
         "minor_overlays": list(_DEFAULT_OVERLAYS),
         "builtin": True,
         "icon_layers": [
-            {"shape": "hex", "cx": 32, "cy": 32, "r": 25, "fill": "#271705", "stroke": "#F59E0B", "stroke_width": 2.6},
-            {"shape": "ring", "cx": 32, "cy": 32, "r": 16, "stroke": "#FDE68A", "stroke_width": 2.2},
-            {"shape": "circle", "cx": 32, "cy": 32, "r": 7, "fill": "#FBBF24"},
+            {"shape": "hex", "cx": 32, "cy": 32, "r": 25, "fill": "#271705", "stroke": "#F59E0B", "stroke_width": 2.4},
+            {"shape": "ring", "cx": 32, "cy": 32, "r": 16, "stroke": "#FDE68A", "stroke_width": 2.0},
+            {"shape": "circle", "cx": 32, "cy": 32, "r": 6.5, "fill": "#FBBF24"},
         ],
     },
     "k8s_pod": {
@@ -268,7 +266,7 @@ BUILTIN_UNIT_TYPES: dict[str, dict[str, Any]] = {
         "z_elevation": 18,
         "formation": "grid",
         "priority": 55,
-        "silhouette": "pod_hex",
+        "silhouette": "pod_container",
         "match_kinds": ["kubernetes_pod", "k8s_pod"],
         "match_domains": [],
         "match_prefixes": ["pod-", "k8s/Pod"],
@@ -484,6 +482,135 @@ def sanitize_custom_svg(raw_svg: str) -> dict[str, Any]:
     }
 
 
+# Production-grade 64x64 technical vector schematics replacing placeholder geometric primitives
+_BUILTIN_SVG_MARKUP: dict[str, str] = {
+    "citadel_root": (
+        '<svg viewBox="0 0 64 64">'
+        '<circle cx="32" cy="32" r="22" fill="none" stroke="#38BDF8" stroke-width="2" opacity="0.55"/>'
+        '<polygon points="32,8 52,20 52,44 32,56 12,44 12,20" fill="#0B162C" stroke="#38BDF8" stroke-width="2.4"/>'
+        '<line x1="32" y1="8" x2="32" y2="21" stroke="#7DD3FC" stroke-width="2"/>'
+        '<line x1="32" y1="43" x2="32" y2="56" stroke="#7DD3FC" stroke-width="2"/>'
+        '<line x1="12" y1="32" x2="21" y2="32" stroke="#7DD3FC" stroke-width="2"/>'
+        '<line x1="43" y1="32" x2="52" y2="32" stroke="#7DD3FC" stroke-width="2"/>'
+        '<circle cx="32" cy="32" r="10" fill="#172554" stroke="#F59E0B" stroke-width="2.2"/>'
+        '<circle cx="32" cy="32" r="4.5" fill="#FBBF24"/>'
+        '</svg>'
+    ),
+    "guild_team": (
+        '<svg viewBox="0 0 64 64">'
+        '<line x1="32" y1="17" x2="17" y2="43" stroke="#60A5FA" stroke-width="2.2"/>'
+        '<line x1="32" y1="17" x2="47" y2="43" stroke="#60A5FA" stroke-width="2.2"/>'
+        '<line x1="17" y1="43" x2="47" y2="43" stroke="#60A5FA" stroke-width="2.2"/>'
+        '<line x1="32" y1="17" x2="32" y2="34" stroke="#93C5FD" stroke-width="1.6"/>'
+        '<line x1="17" y1="43" x2="32" y2="34" stroke="#93C5FD" stroke-width="1.6"/>'
+        '<line x1="47" y1="43" x2="32" y2="34" stroke="#93C5FD" stroke-width="1.6"/>'
+        '<circle cx="32" cy="17" r="6.5" fill="#1D4ED8" stroke="#93C5FD" stroke-width="2"/>'
+        '<circle cx="17" cy="43" r="6.5" fill="#1D4ED8" stroke="#93C5FD" stroke-width="2"/>'
+        '<circle cx="47" cy="43" r="6.5" fill="#1D4ED8" stroke="#93C5FD" stroke-width="2"/>'
+        '<circle cx="32" cy="34" r="5" fill="#EFF6FF"/>'
+        '</svg>'
+    ),
+    "ai_construct": (
+        '<svg viewBox="0 0 64 64">'
+        '<rect x="18" y="18" width="28" height="28" rx="5" fill="#052E16" stroke="#22C55E" stroke-width="2.4"/>'
+        '<line x1="25" y1="10" x2="25" y2="18" stroke="#86EFAC" stroke-width="2"/>'
+        '<line x1="32" y1="10" x2="32" y2="18" stroke="#86EFAC" stroke-width="2"/>'
+        '<line x1="39" y1="10" x2="39" y2="18" stroke="#86EFAC" stroke-width="2"/>'
+        '<line x1="25" y1="46" x2="25" y2="54" stroke="#86EFAC" stroke-width="2"/>'
+        '<line x1="32" y1="46" x2="32" y2="54" stroke="#86EFAC" stroke-width="2"/>'
+        '<line x1="39" y1="46" x2="39" y2="54" stroke="#86EFAC" stroke-width="2"/>'
+        '<line x1="10" y1="26" x2="18" y2="26" stroke="#86EFAC" stroke-width="2"/>'
+        '<line x1="10" y1="38" x2="18" y2="38" stroke="#86EFAC" stroke-width="2"/>'
+        '<line x1="46" y1="26" x2="54" y2="26" stroke="#86EFAC" stroke-width="2"/>'
+        '<line x1="46" y1="38" x2="54" y2="38" stroke="#86EFAC" stroke-width="2"/>'
+        '<polygon points="32,22 42,32 32,42 22,32" fill="#16A34A" stroke="#BBF7D0" stroke-width="1.6"/>'
+        '<circle cx="32" cy="32" r="3.5" fill="#ECFDF5"/>'
+        '</svg>'
+    ),
+    "forge_project": (
+        '<svg viewBox="0 0 64 64">'
+        '<rect x="12" y="13" width="40" height="38" rx="6" fill="#1E1035" stroke="#A855F7" stroke-width="2.2"/>'
+        '<line x1="23" y1="21" x2="23" y2="43" stroke="#E9D5FF" stroke-width="2.4"/>'
+        '<path d="M23 36 C23 28 40 31 40 23" fill="none" stroke="#C084FC" stroke-width="2.4"/>'
+        '<circle cx="23" cy="21" r="4" fill="#A855F7" stroke="#F3E8FF" stroke-width="1.5"/>'
+        '<circle cx="23" cy="43" r="4" fill="#A855F7" stroke="#F3E8FF" stroke-width="1.5"/>'
+        '<circle cx="40" cy="23" r="4" fill="#F59E0B" stroke="#FEF3C7" stroke-width="1.5"/>'
+        '</svg>'
+    ),
+    "k8s_nexus": (
+        '<svg viewBox="0 0 64 64">'
+        '<polygon points="32,9 51,20 51,44 32,55 13,44 13,20" fill="#082F49" stroke="#06B6D4" stroke-width="2.4"/>'
+        '<circle cx="32" cy="32" r="13" fill="none" stroke="#67E8F9" stroke-width="1.8" opacity="0.8"/>'
+        '<line x1="32" y1="13" x2="32" y2="25" stroke="#A5F3FC" stroke-width="2"/>'
+        '<line x1="32" y1="39" x2="32" y2="51" stroke="#A5F3FC" stroke-width="2"/>'
+        '<line x1="15" y1="22" x2="26" y2="28" stroke="#A5F3FC" stroke-width="2"/>'
+        '<line x1="38" y1="36" x2="49" y2="42" stroke="#A5F3FC" stroke-width="2"/>'
+        '<line x1="49" y1="22" x2="38" y2="28" stroke="#A5F3FC" stroke-width="2"/>'
+        '<line x1="26" y1="36" x2="15" y2="42" stroke="#A5F3FC" stroke-width="2"/>'
+        '<circle cx="32" cy="32" r="5.5" fill="#22D3EE" stroke="#ECFEFF" stroke-width="1.4"/>'
+        '</svg>'
+    ),
+    "gateway_sentinel": (
+        '<svg viewBox="0 0 64 64">'
+        '<polygon points="32,10 53,32 32,54 11,32" fill="#1E1B4B" stroke="#818CF8" stroke-width="2.3"/>'
+        '<line x1="14" y1="32" x2="50" y2="32" stroke="#A5B4FC" stroke-width="2"/>'
+        '<polyline points="24,23 33,32 24,41" fill="none" stroke="#E0E7FF" stroke-width="2.4"/>'
+        '<polyline points="35,23 44,32 35,41" fill="none" stroke="#38BDF8" stroke-width="2.4"/>'
+        '<circle cx="17" cy="32" r="3" fill="#22C55E"/>'
+        '</svg>'
+    ),
+    "codex_process": (
+        '<svg viewBox="0 0 64 64">'
+        '<rect x="11" y="14" width="42" height="36" rx="6" fill="#042F2E" stroke="#14B8A6" stroke-width="2.2"/>'
+        '<line x1="20" y1="32" x2="44" y2="32" stroke="#5EEAD4" stroke-width="2"/>'
+        '<line x1="24" y1="32" x2="32" y2="22" stroke="#5EEAD4" stroke-width="1.6"/>'
+        '<line x1="32" y1="22" x2="44" y2="32" stroke="#5EEAD4" stroke-width="1.6"/>'
+        '<circle cx="20" cy="32" r="4.2" fill="#2DD4BF" stroke="#CCFBF1" stroke-width="1.4"/>'
+        '<polygon points="32,17 37,22 32,27 27,22" fill="#F59E0B" stroke="#FEF3C7" stroke-width="1.2"/>'
+        '<rect x="39" y="28" width="8" height="8" rx="2" fill="#14B8A6" stroke="#CCFBF1" stroke-width="1.4"/>'
+        '</svg>'
+    ),
+    "knowledge_tome": (
+        '<svg viewBox="0 0 64 64">'
+        '<polygon points="15,11 41,11 49,19 49,53 15,53" fill="#0C4A6E" stroke="#0EA5E9" stroke-width="2.2"/>'
+        '<polyline points="41,11 41,19 49,19" fill="none" stroke="#7DD3FC" stroke-width="2"/>'
+        '<line x1="22" y1="26" x2="42" y2="26" stroke="#BAE6FD" stroke-width="2.2"/>'
+        '<line x1="22" y1="34" x2="42" y2="34" stroke="#7DD3FC" stroke-width="2.2"/>'
+        '<line x1="22" y1="42" x2="34" y2="42" stroke="#38BDF8" stroke-width="2.2"/>'
+        '<circle cx="41" cy="43" r="4.5" fill="#22C55E" stroke="#DCFCE7" stroke-width="1.3"/>'
+        '</svg>'
+    ),
+    "compute_reactor": (
+        '<svg viewBox="0 0 64 64">'
+        '<rect x="12" y="13" width="40" height="16" rx="4" fill="#271705" stroke="#F59E0B" stroke-width="2.2"/>'
+        '<rect x="12" y="35" width="40" height="16" rx="4" fill="#271705" stroke="#F59E0B" stroke-width="2.2"/>'
+        '<circle cx="19" cy="21" r="2.8" fill="#22C55E"/>'
+        '<circle cx="19" cy="43" r="2.8" fill="#FBBF24"/>'
+        '<line x1="26" y1="21" x2="45" y2="21" stroke="#FDE68A" stroke-width="2.2"/>'
+        '<line x1="26" y1="43" x2="45" y2="43" stroke="#FDE68A" stroke-width="2.2"/>'
+        '<line x1="32" y1="29" x2="32" y2="35" stroke="#F59E0B" stroke-width="2.2"/>'
+        '</svg>'
+    ),
+    "k8s_pod": (
+        '<svg viewBox="0 0 64 64">'
+        '<polygon points="32,11 50,21 32,31 14,21" fill="#065F46" stroke="#6EE7B7" stroke-width="2"/>'
+        '<polygon points="14,21 32,31 32,52 14,42" fill="#064E3B" stroke="#10B981" stroke-width="2"/>'
+        '<polygon points="50,21 32,31 32,52 50,42" fill="#022C22" stroke="#34D399" stroke-width="2"/>'
+        '<circle cx="32" cy="21" r="2.6" fill="#A7F3D0"/>'
+        '</svg>'
+    ),
+}
+
+
+def _populate_builtin_svg_specs() -> None:
+    for tid, markup in _BUILTIN_SVG_MARKUP.items():
+        if tid in BUILTIN_UNIT_TYPES:
+            BUILTIN_UNIT_TYPES[tid]["svg_spec"] = sanitize_custom_svg(markup)
+
+
+_populate_builtin_svg_specs()
+
+
 def _validate_icon_layer(layer: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(layer, Mapping):
         raise ValueError("Each icon layer must be an object")
@@ -657,6 +784,13 @@ def resolve_node_unit_type(
         return str(node_overrides[nid])
 
     explicit_type = str(node.get("unit_type") or "").strip().lower()
+    alias_map = {
+        "system_root": "citadel_root",
+        "team_unit": "guild_team",
+        "project_repo": "forge_project",
+        "cluster_workload": "k8s_nexus",
+    }
+    explicit_type = alias_map.get(explicit_type, explicit_type)
     if explicit_type and explicit_type in unit_types:
         return explicit_type
 

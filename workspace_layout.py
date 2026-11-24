@@ -68,9 +68,9 @@ LAYOUT_PANELS: tuple[dict[str, str], ...] = (
     },
     {
         "id": "minimap",
-        "label": "Tactical / Trapezoidal Minimap",
+        "label": "Viewport / Spatial Minimap",
         "group": "bottom_console",
-        "description": "Left bottom panel showing layer blips or 2.5D trapezoidal camera minimap.",
+        "description": "Left bottom panel showing layer blips or 2D/2.5D/3D spatial camera minimap.",
     },
     {
         "id": "unit_console",
@@ -397,7 +397,7 @@ def build_workspace_layout_dialog_html(*, include_view_switcher: bool = True) ->
       <div class="wl-preset-row">
         <button type="button" id="wl-view-locallinks-btn" data-wl-view="local_links">🔗 Local Links (Close-Up Graph)</button>
         <button type="button" id="wl-view-boxes-btn" data-wl-view="boxes">📦 Layer Boxes (Viewport Zoom)</button>
-        <button type="button" id="wl-view-worldmap-btn" data-wl-view="world_map">🗺️ 2.5D / 3D World Map</button>
+        <button type="button" id="wl-view-worldmap-btn" data-wl-view="world_map">🌐 Spatial Map (2D / 2.5D / 3D)</button>
       </div>
     </div>"""
     return f"""
@@ -531,13 +531,22 @@ def build_workspace_layout_js() -> str:
       });
     }
     const viewParam = String(params.get('view') || '').trim().toLowerCase();
-    const initialView = (viewParam === 'world_map' || viewParam === 'world-map')
+    const initialView = (
+      viewParam === 'world_map' || viewParam === 'world-map'
+      || viewParam === 'spatial_2d' || viewParam === 'spatial_25d' || viewParam === 'spatial_3d'
+    )
       ? 'world_map'
       : ((viewParam === 'local_links' || viewParam === 'local-links' || viewParam === 'links')
         ? 'local_links'
         : (viewParam === 'boxes' || viewParam === 'viewport' ? 'boxes' : null));
+    const projParam = String(params.get('proj') || params.get('projection') || viewParam).trim().toLowerCase();
+    const initialProjection = (projParam === '2d' || projParam === 'flat_2d' || projParam === 'top_2d' || projParam === 'spatial_2d')
+      ? 'flat_2d'
+      : ((projParam === '3d' || projParam === 'orbit_3d' || projParam === 'cloud_3d' || projParam === 'spatial_3d')
+        ? 'orbit_3d'
+        : ((projParam === '2.5d' || projParam === '25d' || projParam === 'iso_25d' || projParam === 'spatial_25d') ? 'iso_25d' : null));
 
-    return {preset: presetId, panels: panels, inIframe: Boolean(inIframe), source: source, initialView: initialView};
+    return {preset: presetId, panels: panels, inIframe: Boolean(inIframe), source: source, initialView: initialView, initialProjection: initialProjection};
   }
 
   function computeFooterGridColumns(panels, mode) {
@@ -787,6 +796,9 @@ def build_workspace_layout_js() -> str:
     bindDialog();
     if (state.initialView && typeof cfg.setActiveView === 'function') {
       cfg.setActiveView(state.initialView);
+    }
+    if (state.initialProjection && typeof cfg.setInitialProjection === 'function') {
+      cfg.setInitialProjection(state.initialProjection);
     }
 
     return {

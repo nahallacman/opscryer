@@ -269,65 +269,65 @@ CONTRACT_VERSION = "1.0-separable-spatial-graph-contract"
 
 STANDALONE_OBJECT_ARCHETYPES: dict[str, dict[str, Any]] = {
     "company_root": {
-        "archetype_id": "CITADEL_ROOT",
-        "archetype_title": "Command Citadel",
-        "crest_icon": "🏰",
+        "archetype_id": "SYSTEM_ROOT",
+        "archetype_title": "Platform Architecture Root",
+        "crest_icon": "◈",
         "border_color": "#38BDF8",
         "vital_label": "Ecosystem Readiness",
         "vital_pct": 98,
     },
     "company_team": {
-        "archetype_id": "GUILD_TEAM",
-        "archetype_title": "Engineering Garrison",
-        "crest_icon": "🛡️",
+        "archetype_id": "ENGINEERING_TEAM",
+        "archetype_title": "Engineering Team",
+        "crest_icon": "⬢",
         "border_color": "#60A5FA",
         "vital_label": "Team Sprint Capacity",
         "vital_pct": 94,
     },
     "engineering_project": {
-        "archetype_id": "FORGE_PROJECT",
-        "archetype_title": "Project Foundry",
-        "crest_icon": "⚒️",
+        "archetype_id": "PROJECT_REPO",
+        "archetype_title": "Engineering Project",
+        "crest_icon": "⌘",
         "border_color": "#A855F7",
         "vital_label": "Pipeline Gate Health",
         "vital_pct": 97,
     },
     "ai_agent_unit": {
-        "archetype_id": "CONSTRUCT_AI_UNIT",
-        "archetype_title": "Autonomous RTS Unit",
-        "crest_icon": "🤖",
+        "archetype_id": "AI_AGENT_UNIT",
+        "archetype_title": "Autonomous AI Unit",
+        "crest_icon": "◉",
         "border_color": "#22C55E",
         "vital_label": "Cognitive Grounding SLA",
         "vital_pct": 96,
     },
     "operational_process": {
-        "archetype_id": "CODEX_PROCESS",
-        "archetype_title": "Tactical Codex Runbook",
-        "crest_icon": "📜",
+        "archetype_id": "PROCESS_SPEC",
+        "archetype_title": "Operating Process",
+        "crest_icon": "⎇",
         "border_color": "#14B8A6",
         "vital_label": "Policy Coverage",
         "vital_pct": 100,
     },
     "knowledge_article": {
-        "archetype_id": "TOME_KNOWLEDGE_ARTICLE",
-        "archetype_title": "Runbook Knowledge Tome",
-        "crest_icon": "📘",
+        "archetype_id": "KNOWLEDGE_SPEC",
+        "archetype_title": "Runbook & Spec",
+        "crest_icon": "☷",
         "border_color": "#38BDF8",
         "vital_label": "Runbook Freshness",
         "vital_pct": 100,
     },
     "kubernetes_deployment": {
-        "archetype_id": "NEXUS_DEPLOYMENT",
-        "archetype_title": "K8s Warp Nexus",
-        "crest_icon": "☸️",
+        "archetype_id": "CLUSTER_WORKLOAD",
+        "archetype_title": "Cluster Workload",
+        "crest_icon": "☸",
         "border_color": "#06B6D4",
         "vital_label": "Replica Readiness",
         "vital_pct": 95,
     },
     "physical_hardware": {
-        "archetype_id": "REACTOR_HARDWARE",
-        "archetype_title": "Compute & GPU Reactor",
-        "crest_icon": "⚡",
+        "archetype_id": "COMPUTE_NODE",
+        "archetype_title": "Compute & GPU Node",
+        "crest_icon": "▤",
         "border_color": "#F59E0B",
         "vital_label": "Thermal & RAM Headroom",
         "vital_pct": 88,
@@ -2150,6 +2150,78 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
       background: #0B1222;
       border-bottom: 1px solid #1E293B;
     }
+    .proj-segmented-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 7px;
+      background: #060C19;
+      border: 1px solid #26354D;
+    }
+    .proj-seg-btn {
+      position: relative;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      padding: 0.22rem 0.5rem;
+      font-size: 0.69rem;
+      border-radius: 5px;
+      min-inline-size: 28px;
+      min-block-size: 26px;
+    }
+    .proj-seg-btn[aria-pressed="true"] {
+      background: rgba(56, 189, 248, 0.2);
+      border-color: var(--cyan);
+      color: var(--text);
+    }
+    .proj-seg-btn[aria-pressed="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 4px 1px;
+      border-block-end: 2px solid var(--amber);
+    }
+    .proj-relevance-strip {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      padding: 0.24rem 0.65rem;
+      background: rgba(7, 13, 27, 0.94);
+      border-bottom: 1px solid #1E293B;
+      font-size: 0.69rem;
+      color: #CBD5E1;
+    }
+    #inline-wm-proj-guide-tip {
+      background: #0B1222;
+      color: var(--text);
+      border: 1px solid var(--cyan);
+      border-radius: 8px;
+      padding: 0.6rem 0.78rem;
+      max-width: 400px;
+      font-size: 0.71rem;
+      line-height: 1.45;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
+    }
+    @supports (position-area: block-end) {
+      [popover].anchored-guide-tip {
+        inset: auto;
+        margin: 0.25rem 0 0 0;
+        position-area: block-end span-inline-end;
+        position-try-fallbacks: flip-block, flip-inline;
+      }
+    }
+    @supports not (position-area: block-end) {
+      [popover].anchored-guide-tip {
+        position: fixed;
+        inset: 4.5rem 1rem auto auto;
+        margin: 0;
+      }
+    }
+    @media (pointer: coarse) {
+      .proj-seg-btn { min-block-size: 34px; min-inline-size: 40px; }
+    }
     .inline-wm-canvas-wrap {
       position: relative;
       flex: 1;
@@ -2343,9 +2415,9 @@ __WORKSPACE_LAYOUT_CSS__
 <body>
   <nav class="page-navigation" aria-label="Portal navigation">
     <div class="nav-pill-group">
-      <a href="/world-map">🗺️ 2.5D World Map</a>
+      <a href="/world-map">🌐 Spatial Map (2D/2.5D/3D)</a>
       <a href="/chat">Ticket Concierge Portal</a>
-      <a href="/tactical-deck" style="border-color:var(--amber);color:var(--amber);">⚔️ Tactical Deck</a>
+      <a href="/tactical-deck" style="border-color:var(--amber);color:var(--amber);">Tactical Deck</a>
       <a href="/hub">🧭 Suite Hub</a>
       <a href="/incidents">🚨 Incidents</a>
       <a href="/capacity">⚡ Capacity &amp; GPUs</a>
@@ -2375,8 +2447,8 @@ __WORKSPACE_LAYOUT_CSS__
   <!-- TOP PERIMETER BAR: 7 CURRENCIES & FOOD/SUPPLY WITH LITTLE DROPDOWNS -->
   <header id="rts-top-currencies-bar">
     <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
-      <strong>🏰 RTS/TBS Command Overview</strong>
-      <span class="badge" id="piece-badge">Piece A: Standalone UI</span>
+      <strong>🌐 OpsCryer Spatial Architecture Console</strong>
+      <span class="badge" id="piece-badge">Topology Workbench</span>
       <span class="badge" id="adapter-mode-badge" style="border-color:var(--green);color:var(--green);">STANDALONE_MOCK</span>
       <span class="badge" id="fps-telemetry-badge" style="border-color:var(--amber);color:var(--amber);">⚡ 60 FPS • 0.3ms Zoom</span>
     </div>
@@ -2384,11 +2456,11 @@ __WORKSPACE_LAYOUT_CSS__
     <div class="currency-strip" id="rts-currencies-strip"></div>
 
     <div class="adapter-bar">
-      <select id="game-theme-select" onchange="applyGameSystemTheme(this.value)" aria-label="Video Game System Theme">
-        <option value="terran_command">🎮 Theme: Terran Command HUD</option>
-        <option value="protoss_nexus">🔮 Theme: Protoss Nexus Warp</option>
-        <option value="civ_hex_strategy">🏛️ Theme: Civ Hex Strategy</option>
-        <option value="noc_high_contrast">🛰️ Theme: Orbital High-Contrast NOC</option>
+      <select id="game-theme-select" onchange="applyGameSystemTheme(this.value)" aria-label="Console Color Theme">
+        <option value="terran_command">Theme: Blueprint Slate</option>
+        <option value="protoss_nexus">Theme: Deep Indigo Telemetry</option>
+        <option value="civ_hex_strategy">Theme: Teal Operations Grid</option>
+        <option value="noc_high_contrast">Theme: High-Contrast NOC</option>
       </select>
       <select id="zoom-density-select" onchange="onZoomDensityChange(this.value)" aria-label="Semantic Zoom Density">
         <option value="multi_depth">🔍 Zoom: L+1 Sub-Box Preview</option>
@@ -2444,15 +2516,20 @@ __WORKSPACE_LAYOUT_CSS__
         <div id="browser-ancestor-list"></div>
       </div>
       <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
-        <span style="font-size:0.71rem;color:var(--muted);">🖱️ Click = Select • DblClick/[Q] = Dive • [W]/Esc = Ascend</span>
+        <span style="font-size:0.71rem;color:var(--muted);">Click = Select • DblClick/[Q] = Dive • [W]/Esc = Ascend</span>
         <button type="button" id="view-local-links-btn" class="canvas-view-btn" onclick="setWorkspaceCanvasView('local_links')" style="border-color:var(--cyan);color:var(--cyan);">🔗 Local Links</button>
         <button type="button" id="view-layer-boxes-btn" class="canvas-view-btn active" onclick="setWorkspaceCanvasView('boxes')" style="border-color:var(--green);color:var(--green);">📦 Layer Boxes</button>
-        <button type="button" id="toggle-world-map-btn" class="canvas-view-btn" onclick="toggleWorldMapView()" style="border-color:var(--amber);color:var(--amber);">🗺️ 2.5D World Map</button>
+        <button type="button" id="toggle-world-map-btn" class="canvas-view-btn" onclick="toggleWorldMapView()" style="border-color:var(--amber);color:var(--amber);">🌐 Spatial Map</button>
+        <div class="proj-segmented-bar" id="nav-quick-proj-bar" role="toolbar" focusgroup="toolbar wrap" aria-label="Quick Spatial Projection">
+          <button type="button" id="nav-proj-2d-btn" class="proj-seg-btn" data-proj="flat_2d" aria-pressed="false" onclick="selectSpatialProjectionView('flat_2d')" title="2D Orthographic Schematic (unobstructed hierarchy &amp; box selection)">2D</button>
+          <button type="button" id="nav-proj-25d-btn" class="proj-seg-btn" data-proj="iso_25d" aria-pressed="false" onclick="selectSpatialProjectionView('iso_25d')" title="2.5D Elevation (vertical architecture tiers over ground footprints)">2.5D</button>
+          <button type="button" id="nav-proj-3d-btn" class="proj-seg-btn" data-proj="orbit_3d" aria-pressed="false" onclick="selectSpatialProjectionView('orbit_3d')" title="3D Volumetric Cloud (multi-axis exploration for dense clusters)">3D</button>
+        </div>
         <button type="button" id="toggle-dataset-sidebar-btn" onclick="toggleDatasetSidebar()" style="border-color:var(--purple);color:#E9D5FF;">🌲 Datasets</button>
-        <a href="/world-map" style="text-decoration:none;font-size:0.71rem;font-weight:700;color:var(--cyan);padding:0.2rem 0.45rem;border:1px solid rgba(56,189,248,0.4);border-radius:6px;background:#0F172A;">↗ Full Map</a>
+        <a href="/world-map" style="text-decoration:none;font-size:0.71rem;font-weight:700;color:var(--cyan);padding:0.2rem 0.45rem;border:1px solid rgba(56,189,248,0.4);border-radius:6px;background:#0F172A;">↗ Full Spatial View</a>
         <button type="button" onclick="enterSelectedBoxLayer()">↘ Dive [Q]</button>
         <button type="button" onclick="ascendBoxLayer()">⬆ Ascend [W]</button>
-        <button type="button" onclick="resetToRootLayer()">🏠 Root [L0]</button>
+        <button type="button" onclick="resetToRootLayer()">⌂ Root [L0]</button>
       </div>
     </div>
 
@@ -2582,33 +2659,51 @@ __WORKSPACE_LAYOUT_CSS__
       </div>
     </section>
 
-    <!-- INLINE 2.5D WARCRAFT III / RTS WORLD MAP VIEW -->
-    <section id="inline-world-map-stage" aria-label="2.5D RTS Knowledge Graph World Map">
+    <!-- INLINE 2D / 2.5D / 3D SPATIAL KNOWLEDGE GRAPH VIEW -->
+    <section id="inline-world-map-stage" aria-label="2D / 2.5D / 3D Spatial Knowledge Graph">
       <div class="inline-wm-toolbar">
         <div style="display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;">
-          <select id="inline-wm-layout-mode" aria-label="World Map Grouping">
-            <option value="unit_type">Group: By Unit Type</option>
+          <select id="inline-wm-layout-mode" aria-label="Spatial Grouping">
+            <option value="unit_type">Group: By Node Type</option>
             <option value="graph_layers">Group: 7-Level Stack (Project → Contract)</option>
-            <option value="domain_squads">Group: Domain Squads</option>
-            <option value="cloud_3d">Group: 3D Orbital Cloud</option>
+            <option value="domain_squads">Group: By Ecosystem Domain</option>
+            <option value="cloud_3d">Group: Orbital Constellation</option>
           </select>
-          <select id="inline-wm-projection-mode" aria-label="World Map Projection">
-            <option value="wc3_25d">Camera: 2.5D WC3 Tactical</option>
-            <option value="top_2d">Camera: Top-Down Strategic</option>
-            <option value="cloud_3d">Camera: 3D Cloud Orbit</option>
+          <div id="inline-wm-proj-toolbar" class="proj-segmented-bar" role="toolbar" focusgroup="toolbar wrap" aria-label="Spatial Projection Mode" aria-controls="inline-wm-canvas">
+            <div role="group" aria-label="Dimensions" style="display:inline-flex;gap:2px;">
+              <button type="button" class="proj-seg-btn" data-proj="flat_2d" aria-pressed="false" title="Orthographic flat schematic for dependency audits &amp; exact box selection">2D Schematic</button>
+              <button type="button" class="proj-seg-btn" data-proj="iso_25d" aria-pressed="true" title="Elevated architectural plane showing tier height anchored to ground sectors">2.5D Elevation</button>
+              <button type="button" class="proj-seg-btn" data-proj="orbit_3d" aria-pressed="false" title="Spherical Z-depth cloud for dense hub exploration &amp; multi-angle orbit">3D Volumetric</button>
+            </div>
+          </div>
+          <select id="inline-wm-projection-mode" aria-label="Spatial Projection">
+            <option value="iso_25d">Projection: 2.5D Elevation</option>
+            <option value="flat_2d">Projection: 2D Schematic</option>
+            <option value="orbit_3d">Projection: 3D Volumetric</option>
           </select>
-          <button type="button" id="inline-wm-open-forge-btn" style="border-color:var(--amber);color:var(--amber);">🎨 Unit Forge</button>
-          <button type="button" id="inline-wm-scale-600-btn">🚀 600 Units</button>
-          <button type="button" id="inline-wm-fit-btn">🗺️ Fit World</button>
-          <button type="button" id="inline-wm-isolate-btn">🔍 Isolate</button>
+          <button type="button" interestfor="inline-wm-proj-guide-tip" popovertarget="inline-wm-proj-guide-tip" popovertargetaction="show" aria-expanded="false" aria-label="Projection mode guide" style="border-color:var(--muted);color:var(--cyan);">? Guide</button>
+          <div id="inline-wm-proj-guide-tip" class="anchored-guide-tip" popover="hint" role="tooltip">
+            <strong style="color:var(--amber);">When to use each projection (same dataset):</strong>
+            <div style="margin-top:0.25rem;"><strong>2D Schematic:</strong> Flat orthographic view for unobstructed dependency audits &amp; exact marquee selection.</div>
+            <div><strong>2.5D Elevation:</strong> Tilted architectural elevation showing vertical plane hierarchy anchored onto ground sectors.</div>
+            <div><strong>3D Volumetric:</strong> Multi-axis orbital volume for untangling dense multi-domain hubs (Alt/Right-Drag or Q/E).</div>
+          </div>
+          <button type="button" id="inline-wm-open-forge-btn" style="border-color:var(--amber);color:var(--amber);">🧩 Node Studio</button>
+          <button type="button" id="inline-wm-scale-600-btn">600 Nodes</button>
+          <button type="button" id="inline-wm-fit-btn">Fit View</button>
+          <button type="button" id="inline-wm-isolate-btn">Isolate</button>
         </div>
         <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
           <span class="fps-badge" id="inline-wm-fps-pill">⚡ 60 FPS</span>
-          <a href="/world-map" style="text-decoration:none;font-size:0.7rem;font-weight:700;color:var(--cyan);">↗ Open Dedicated Portal</a>
+          <a href="/world-map" style="text-decoration:none;font-size:0.7rem;font-weight:700;color:var(--cyan);">↗ Open Full Spatial Portal</a>
         </div>
       </div>
+      <div class="proj-relevance-strip">
+        <span id="inline-wm-proj-relevance" role="status">2.5D Architectural Elevation — Best for reading vertical architecture tiers anchored cleanly onto ground sectors.</span>
+        <span style="color:var(--muted);">Same active dataset across 2D, 2.5D &amp; 3D</span>
+      </div>
       <div class="inline-wm-canvas-wrap">
-        <canvas id="inline-wm-canvas" aria-label="Inline 2.5D RTS Knowledge Graph Canvas"></canvas>
+        <canvas id="inline-wm-canvas" aria-label="Inline 2D / 2.5D / 3D Spatial Knowledge Graph Canvas"></canvas>
       </div>
       <div class="inline-wm-hud-strip">
         <span id="inline-wm-status" style="color:var(--cyan);font-weight:700;">Ready • Drag Marquee • Shift/Ctrl/Alt Click • [Alt] Peek</span>
@@ -2691,8 +2786,8 @@ __WORKSPACE_LAYOUT_CSS__
     <!-- LEFT: TACTICAL LAYER MINIMAP -->
     <section class="hud-perimeter-box" id="rts-minimap-box">
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <span style="font-size:0.68rem;font-weight:800;color:var(--amber);">🗺️ TACTICAL MINIMAP</span>
-        <button type="button" onclick="resetToRootLayer()" style="padding:0.15rem 0.45rem;font-size:0.66rem;">🏠 Root L0</button>
+        <span style="font-size:0.68rem;font-weight:800;color:var(--amber);">VIEWPORT MINIMAP</span>
+        <button type="button" onclick="resetToRootLayer()" style="padding:0.15rem 0.45rem;font-size:0.66rem;">⌂ Root L0</button>
       </div>
       <div id="rts-minimap-blips" style="display:flex;flex-wrap:wrap;gap:0.25rem;padding:0.3rem;background:#030712;border:1px solid #1E293B;border-radius:6px;min-height:60px;max-height:86px;overflow-y:auto;align-content:flex-start;"></div>
       <canvas id="inline-wm-minimap" width="220" height="84" style="display:none;width:100%;height:84px;border-radius:6px;border:1px solid #334155;cursor:pointer;"></canvas>
@@ -2702,12 +2797,12 @@ __WORKSPACE_LAYOUT_CSS__
     <section class="hud-perimeter-box" id="rts-unit-console">
       <div class="unit-console-layout">
         <div class="wireframe-portrait" id="rts-portrait-frame">
-          <div id="rts-portrait-icon" style="font-size:1.85rem;line-height:1;">🏰</div>
-          <div id="rts-portrait-archetype" style="font-size:0.66rem;font-weight:800;color:var(--cyan);margin-top:0.2rem;">CITADEL_ROOT</div>
+          <div id="rts-portrait-icon" style="font-size:1.85rem;line-height:1;">◈</div>
+          <div id="rts-portrait-archetype" style="font-size:0.66rem;font-weight:800;color:var(--cyan);margin-top:0.2rem;">SYSTEM_ROOT</div>
           <div class="box-vital-track" style="margin-top:0.35rem;">
             <div class="box-vital-fill" id="rts-portrait-hp-bar" style="width:98%;"></div>
           </div>
-          <div id="rts-portrait-vital-text" style="font-size:0.63rem;color:var(--green);margin-top:0.15rem;">HP/SLA: 98%</div>
+          <div id="rts-portrait-vital-text" style="font-size:0.63rem;color:var(--green);margin-top:0.15rem;">Health / SLA: 98%</div>
         </div>
 
         <div style="display:flex;flex-direction:column;gap:0.35rem;min-width:0;">
@@ -2721,12 +2816,12 @@ __WORKSPACE_LAYOUT_CSS__
 
           <div id="live-metrics-status" role="status" aria-live="polite" style="font-size:0.72rem;color:var(--green);">Telemetry: Live Poll OFF</div>
 
-          <!-- 7-LEVEL SELECTION BREAKDOWN STATS IN MIDDLE RTS UNIT CONSOLE -->
-          <div id="rts-selection-level-stats" class="kg-level-stats-row" aria-label="Selected Unit 7-Level Breakdown"></div>
+          <!-- 7-LEVEL SELECTION BREAKDOWN STATS IN MIDDLE UNIT CONSOLE -->
+          <div id="rts-selection-level-stats" class="kg-level-stats-row" aria-label="Selected Node 7-Level Breakdown"></div>
 
           <!-- 6 CONSISTENT SLOTS AROUND THE OUTSIDE -->
           <div class="slot-grid-6">
-            <div class="stat-slot"><div class="stat-slot-label">1. ARCHETYPE</div><div class="stat-slot-value" id="rts-slot-1-class">Command Citadel</div></div>
+            <div class="stat-slot"><div class="stat-slot-label">1. NODE TYPE</div><div class="stat-slot-value" id="rts-slot-1-class">Platform Architecture Root</div></div>
             <div class="stat-slot"><div class="stat-slot-label">2. DOMAIN / OWNER</div><div class="stat-slot-value" id="rts-slot-2-commander">COMPANY_ORG</div></div>
             <div class="stat-slot"><div class="stat-slot-label">3. PRIMARY VITAL</div><div class="stat-slot-value" id="rts-slot-3-vital">98% Ready</div></div>
             <div class="stat-slot"><div class="stat-slot-label">4. UPKEEP / STATUS</div><div class="stat-slot-value" id="rts-slot-4-upkeep">Nominal</div></div>
@@ -2737,26 +2832,26 @@ __WORKSPACE_LAYOUT_CSS__
       </div>
     </section>
 
-    <!-- RIGHT: 3x3 RTS COMMAND CARD -->
+    <!-- RIGHT: 3x3 QUICK COMMAND MATRIX -->
     <section class="hud-perimeter-box" id="rts-command-card-3x3">
-      <div style="font-size:0.68rem;font-weight:800;color:var(--amber);">⚔️ COMMAND CARD (HOTKEYS Q-C)</div>
+      <div style="font-size:0.68rem;font-weight:800;color:var(--amber);">⌨️ QUICK COMMANDS (HOTKEYS Q–C)</div>
       <div class="cmd-grid-3x3">
-        <button type="button" class="cmd-card-btn" onclick="enterSelectedBoxLayer()"><strong>[Q] Enter</strong><span>Scroll In ↘</span></button>
-        <button type="button" class="cmd-card-btn" onclick="ascendBoxLayer()"><strong>[W] Ascend</strong><span>Scroll Out ↖</span></button>
+        <button type="button" class="cmd-card-btn" onclick="enterSelectedBoxLayer()"><strong>[Q] Enter</strong><span>Dive In ↘</span></button>
+        <button type="button" class="cmd-card-btn" onclick="ascendBoxLayer()"><strong>[W] Ascend</strong><span>Step Out ↖</span></button>
         <button type="button" class="cmd-card-btn" onclick="openSelectedPrimaryUrl()"><strong>[E] Control</strong><span>Open Link ↗</span></button>
         <button type="button" class="cmd-card-btn" onclick="openToolAndRun('path')"><strong>[A] Path</strong><span>BFS Trace</span></button>
         <button type="button" class="cmd-card-btn" onclick="openToolAndRun('jev')"><strong>[S] Jev Tree</strong><span>Ticket Check</span></button>
         <button type="button" class="cmd-card-btn" onclick="openToolAndRun('pack')"><strong>[D] Data Pack</strong><span>Load JSON</span></button>
         <button type="button" class="cmd-card-btn" onclick="openToolAndRun('qa')"><strong>[Z] Ask AI</strong><span>Graph Q&A</span></button>
         <button type="button" class="cmd-card-btn" onclick="toggleCurrencyDropdown('open_mrs')"><strong>[X] Open MRs</strong><span>Queue Menu</span></button>
-        <button type="button" class="cmd-card-btn" onclick="resetToRootLayer()"><strong>[C] Citadel</strong><span>Reset L0</span></button>
+        <button type="button" class="cmd-card-btn" onclick="resetToRootLayer()"><strong>[C] Root</strong><span>Reset L0</span></button>
       </div>
     </section>
   </footer>
 
   <dialog id="wm-inline-forge-dialog" closedby="any" aria-labelledby="wm-unit-forge-title">
     <div style="display:flex;justify-content:space-between;align-items:center;">
-      <h2 id="wm-unit-forge-title" style="margin:0;font-size:1rem;color:var(--amber);">🎨 Dynamic Unit Type &amp; Complex Icon Forge</h2>
+      <h2 id="wm-unit-forge-title" style="margin:0;font-size:1rem;color:var(--amber);">🧩 Node Type &amp; Vector Icon Studio</h2>
       <form method="dialog"><button type="submit" value="cancel">✕ Close</button></form>
     </div>
     <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;">
@@ -2946,7 +3041,7 @@ __WORKSPACE_LAYOUT_DIALOG__
           return {archetype_id: 'K8S_INGRESS', archetype_title: 'K8s TLS Ingress Gateway', crest_icon: '🌐', border_color: '#F59E0B', vital_label: 'TLS Route', vital_pct: 100};
         }
         if (ARCHETYPE_MAP[kind]) return ARCHETYPE_MAP[kind];
-        return {archetype_id: 'GUILD_TEAM', archetype_title: 'Engineering Garrison', crest_icon: '*', border_color: '#38BDF8', vital_label: 'Readiness', vital_pct: 94};
+        return {archetype_id: 'ENGINEERING_TEAM', archetype_title: 'Engineering Team', crest_icon: '⬢', border_color: '#38BDF8', vital_label: 'Readiness', vital_pct: 94};
       },
 
       renderCurrenciesBar() {
@@ -4073,20 +4168,20 @@ __WORKSPACE_LAYOUT_DIALOG__
     async function loadScaleStressGraph(nodeCount) {
       const total = Math.max(50, Math.min(2000, Number(nodeCount) || 600));
       const nodes = [
-        {id: 'root-company', label: 'Scale Benchmark Citadel (' + total + ' Nodes @ 60 FPS)', kind: 'company_root', domain: 'company_org', summary: 'Synthetic multi-layer enterprise topology for 60 FPS rapid zoom verification.', primary_url: '/scale', drilldown_children: []}
+        {id: 'root-company', label: 'Scale Topology Root (' + total + ' Nodes @ 60 FPS)', kind: 'company_root', domain: 'company_org', summary: 'Synthetic multi-layer enterprise topology for 60 FPS rapid zoom verification.', primary_url: '/scale', drilldown_children: []}
       ];
       const teams = 6, projsPerTeam = 6, deploysPerProj = 4;
       let created = 1;
       for (let t = 1; t <= teams && created < total; t++) {
         const tid = 'team-scale-' + t;
         nodes[0].drilldown_children.push(tid);
-        const tNode = {id: tid, label: 'Sector Garrison #' + t, kind: 'company_team', domain: 'company_org', summary: 'High-density team sector ' + t, primary_url: '/scale', drilldown_children: []};
+        const tNode = {id: tid, label: 'Engineering Sector #' + t, kind: 'company_team', domain: 'company_org', summary: 'High-density team sector ' + t, primary_url: '/scale', drilldown_children: []};
         nodes.push(tNode);
         created++;
         for (let p = 1; p <= projsPerTeam && created < total; p++) {
           const pid = 'proj-scale-' + t + '-' + p;
           tNode.drilldown_children.push(pid);
-          const pNode = {id: pid, label: 'Foundry Service ' + t + '.' + p, kind: 'engineering_project', domain: 'company_org', summary: 'Service foundry ' + pid, primary_url: '/scale', drilldown_children: []};
+          const pNode = {id: pid, label: 'Service Module ' + t + '.' + p, kind: 'engineering_project', domain: 'company_org', summary: 'Service repository ' + pid, primary_url: '/scale', drilldown_children: []};
           nodes.push(pNode);
           created++;
           for (let d = 1; d <= deploysPerProj && created < total; d++) {
@@ -4329,6 +4424,7 @@ __GRAPH_LAYERS_JS__
 __DATASET_TREE_STORE_JS__
 __WORLD_MAP_ENGINE_JS__
     let activeCanvasView = 'boxes';
+    let activeSpatialProjection = 'iso_25d';
     let activeLevelFilter = null;
     let activeStatusFilter = null;
     let activeWorldMapSelectedIds = [];
@@ -4336,6 +4432,39 @@ __WORLD_MAP_ENGINE_JS__
     let inlineWmController = null;
     let inlineWmForge = null;
     let lastWmCatalogRef = null;
+
+    function normalizeInlineProjection(projId) {
+      if (window.OpsCryerWorldMap && typeof window.OpsCryerWorldMap.normalizeProjectionId === 'function') {
+        return window.OpsCryerWorldMap.normalizeProjectionId(projId);
+      }
+      const valid = {flat_2d: 'flat_2d', iso_25d: 'iso_25d', orbit_3d: 'orbit_3d'};
+      return valid[String(projId || '')] || 'iso_25d';
+    }
+
+    function syncNavQuickProjectionButtons(projId) {
+      const bar = $('nav-quick-proj-bar');
+      if (!bar || typeof bar.querySelectorAll !== 'function') return;
+      const norm = normalizeInlineProjection(projId);
+      bar.querySelectorAll('button[data-proj]').forEach(btn => {
+        const isCurrent = inlineWmActive && btn.getAttribute('data-proj') === norm;
+        btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+        btn.tabIndex = (isCurrent || (!inlineWmActive && btn.getAttribute('data-proj') === norm)) ? 0 : -1;
+      });
+    }
+
+    function selectSpatialProjectionView(projId) {
+      const norm = normalizeInlineProjection(projId);
+      activeSpatialProjection = norm;
+      if (activeCanvasView !== 'world_map') {
+        setWorkspaceCanvasView('world_map');
+      }
+      const ctrl = ensureInlineWorldMapController();
+      if (ctrl && typeof ctrl.setProjection === 'function') {
+        ctrl.setProjection(norm);
+      }
+      syncNavQuickProjectionButtons(norm);
+      return activeSpatialProjection;
+    }
 
     function showFilteredNodeHits(titleText, nodeIds) {
       const bar = $('browser-filter-bar');
@@ -4619,9 +4748,16 @@ __WORLD_MAP_ENGINE_JS__
           groupGrid: 'inline-wm-group-grid',
           groupTabs: 'inline-wm-group-tabs',
           statusLine: 'inline-wm-status',
-          fpsPill: 'inline-wm-fps-pill'
+          fpsPill: 'inline-wm-fps-pill',
+          projectionToolbar: 'inline-wm-proj-toolbar',
+          projectionSelect: 'inline-wm-projection-mode',
+          relevanceBanner: 'inline-wm-proj-relevance'
         },
         getCurrentCatalog: () => SpatialGraphAdapter.catalog,
+        onProjectionChange: projId => {
+          activeSpatialProjection = normalizeInlineProjection(projId);
+          syncNavQuickProjectionButtons(activeSpatialProjection);
+        },
         onSelectionChange: (selectedIds, primaryId) => {
           activeWorldMapSelectedIds = Array.isArray(selectedIds) ? selectedIds.slice() : [];
           if (primaryId && SpatialGraphAdapter.getNode(primaryId)) {
@@ -4639,9 +4775,25 @@ __WORLD_MAP_ENGINE_JS__
       inlineWmForge = window.OpsCryerWorldMap.initForgeDialog('wm-inline-forge-dialog', () => inlineWmController, apiBase);
 
       const lm = $('inline-wm-layout-mode');
-      if (lm) lm.onchange = ev => inlineWmController.setMode(ev.target.value);
-      const pm = $('inline-wm-projection-mode');
-      if (pm) pm.onchange = ev => inlineWmController.setProjection(ev.target.value);
+      if (lm) {
+        lm.onchange = ev => {
+          inlineWmController.setMode(ev.target.value);
+          syncNavQuickProjectionButtons(inlineWmController.getState().projectionMode);
+        };
+      }
+      if (typeof window.OpsCryerWorldMap.bindProjectionToolbar === 'function') {
+        window.OpsCryerWorldMap.bindProjectionToolbar({
+          toolbarId: 'inline-wm-proj-toolbar',
+          selectId: 'inline-wm-projection-mode',
+          relevanceId: 'inline-wm-proj-relevance',
+          guideTipId: 'inline-wm-proj-guide-tip',
+          getController: () => inlineWmController
+        });
+      } else {
+        const pm = $('inline-wm-projection-mode');
+        if (pm) pm.onchange = ev => inlineWmController.setProjection(ev.target.value);
+      }
+      inlineWmController.setProjection(activeSpatialProjection);
       const ofb = $('inline-wm-open-forge-btn');
       if (ofb && inlineWmForge) ofb.onclick = () => inlineWmForge.openForge(inlineWmController.getState().activeSubgroupType);
       const fal = $('wm-forge-add-layer-btn');
@@ -4701,10 +4853,14 @@ __WORLD_MAP_ENGINE_JS__
         syncInlineWorldMapCatalog();
         if (activeLevelFilter) ctrl.setLevelFilter(activeLevelFilter);
         if (activeStatusFilter) ctrl.setStatusFilter(activeStatusFilter);
+        if (normalizeInlineProjection(ctrl.getState().projectionMode) !== activeSpatialProjection) {
+          ctrl.setProjection(activeSpatialProjection);
+        }
         ctrl.startLoop();
       } else if (ctrl) {
         ctrl.stopLoop();
       }
+      syncNavQuickProjectionButtons(activeSpatialProjection);
       if (normalized === 'local_links') {
         renderLocalLinksView(SpatialGraphAdapter.selectedBoxId || SpatialGraphAdapter.currentId);
       }
@@ -5035,6 +5191,7 @@ __WORKSPACE_LAYOUT_JS__
     window.runDogfoodSelfEval = runDogfoodSelfEval;
     window.onDatasetTreeSearchInput = onDatasetTreeSearchInput;
     window.setWorkspaceCanvasView = setWorkspaceCanvasView;
+    window.selectSpatialProjectionView = selectSpatialProjectionView;
     window.toggleWorldMapView = toggleWorldMapView;
     window.renderLocalLinksView = renderLocalLinksView;
     window.renderSevenLevelAndTacticalBars = renderSevenLevelAndTacticalBars;
@@ -5047,6 +5204,7 @@ __WORKSPACE_LAYOUT_JS__
         bindKeydown: false,
         getActiveView: () => activeCanvasView,
         setActiveView: v => setWorkspaceCanvasView(v),
+        setInitialProjection: p => selectSpatialProjectionView(p),
         onLayoutChange: st => {
           if (st && st.panels && st.panels.swarm_c2) refreshSwarmC2Panel();
         }
