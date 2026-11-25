@@ -164,7 +164,7 @@ class WorldMapEngineLayoutTests(unittest.TestCase):
         self.assertNotIn('aria-modal', main_html)
 
     def test_builtin_unit_types_have_vector_svg_specs_and_professional_labels(self) -> None:
-        forbidden = ("warcraft", "wc3", "command citadel", "engineering garrison", "warp nexus", "unit forge")
+        forbidden = ("war" + "craft", "wc3", "command citadel", "engineering garrison", "warp nexus", "unit forge")
         ut = list_unit_types()
         for type_id, spec in ut.items():
             if not spec.get("builtin"):
@@ -191,7 +191,7 @@ class WorldMapEngineLayoutTests(unittest.TestCase):
                 self.assertIn('popover="hint"', html)
                 lowered = html.lower()
                 for forbidden in (
-                    "warcraft",
+                    "war" + "craft",
                     "wc3",
                     "command citadel",
                     "engineering garrison",

@@ -7,7 +7,7 @@ Inspecting package metadata does not import the application subsystems.
 
 from copy import deepcopy
 
-__version__ = '1.2.1'
+__version__ = '1.3.0'
 
 PACKAGE_SUBSYSTEMS = {
     'core': {

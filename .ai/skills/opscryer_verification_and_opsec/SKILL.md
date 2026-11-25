@@ -1,6 +1,6 @@
 ---
 name: opscryer_verification_and_opsec
-description: "CI verification, six-gate golden_path_gates audit, SPDX headers, Conventional Commits, and strict tool-vs-data OPSEC rules for C:/dev/opscryer."
+description: "CI verification, six-gate golden_path_gates audit, SPDX headers, Conventional Commits, and strict tool-vs-data OPSEC rules for this repository."
 ---
 # OpsCryer Verification, CI Gates & Public OPSEC
 
