@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+from collections.abc import Mapping
 from copy import deepcopy
 import http.server
 import ipaddress
@@ -808,6 +809,48 @@ def _get_brain_proxy_timeout() -> float:
         return 15.0
 
 
+_DELEGATED_AUTH_HEADER_NAMES: tuple[str, ...] = (
+    "X-Brain-Delegated-Tokens",
+    "X-Brain-Delegated-Token",
+    "X-Brain-Delegated-Provider",
+)
+_MAX_DELEGATED_HEADER_BYTES = 4096
+
+
+def _extract_brain_delegated_headers(req_headers: Any) -> dict[str, str]:
+    """Extract bounded per-request user-delegated auth headers without persisting or mutating cache."""
+    if req_headers is None:
+        return {}
+    lowered_items: dict[str, str] = {}
+    if hasattr(req_headers, "items"):
+        try:
+            for raw_k, raw_v in req_headers.items():
+                key = str(raw_k or "").strip().lower()
+                if key and raw_v is not None and key not in lowered_items:
+                    lowered_items[key] = str(raw_v)
+        except Exception:
+            lowered_items = {}
+    extracted: dict[str, str] = {}
+    for name in _DELEGATED_AUTH_HEADER_NAMES:
+        raw_val: Any = None
+        if hasattr(req_headers, "get"):
+            try:
+                raw_val = req_headers.get(name)
+            except Exception:
+                raw_val = None
+        if raw_val is None:
+            raw_val = lowered_items.get(name.lower())
+        if raw_val is None:
+            continue
+        val = str(raw_val).strip()
+        if not val or any(ch in val for ch in ("\r", "\n", "\x00")):
+            continue
+        if len(val.encode("utf-8", errors="replace")) > _MAX_DELEGATED_HEADER_BYTES:
+            continue
+        extracted[name] = val
+    return extracted
+
+
 def _proxy_brain_json_request(
     brain_url: str,
     path_and_query: str,
@@ -816,6 +859,7 @@ def _proxy_brain_json_request(
     body_bytes: bytes | None = None,
     timeout_s: float | None = None,
     include_brain_token: bool = True,
+    extra_headers: Mapping[str, str] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Forward a bounded no-redirect JSON request to Central Brain or another validated local backend."""
     if not brain_url:
@@ -826,6 +870,18 @@ def _proxy_brain_json_request(
     token = os.environ.get("OPSCRYER_BRAIN_API_TOKEN", "").strip() if include_brain_token else ""
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    if extra_headers:
+        for hdr_name in _DELEGATED_AUTH_HEADER_NAMES:
+            raw_hdr = extra_headers.get(hdr_name)
+            if raw_hdr is None:
+                continue
+            val = str(raw_hdr).strip()
+            if (
+                val
+                and not any(ch in val for ch in ("\r", "\n", "\x00"))
+                and len(val.encode("utf-8", errors="replace")) <= _MAX_DELEGATED_HEADER_BYTES
+            ):
+                headers[hdr_name] = val
 
     eff_timeout = float(timeout_s) if timeout_s is not None else _get_brain_proxy_timeout()
     req = urllib.request.Request(
@@ -2113,6 +2169,30 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
     }
     #ask-brain-drawer[data-open="true"] { display: flex; }
     .ask-brain-links-row { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+    #brain-auth-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      padding: 0.42rem 0.72rem;
+      border-radius: 8px;
+      border: 1px solid var(--amber);
+      background: rgba(245, 158, 11, 0.14);
+      color: #FDE68A;
+      font-size: 0.74rem;
+    }
+    #brain-auth-dialog {
+      border: 1px solid var(--cyan);
+      border-radius: 12px;
+      background: rgba(11, 18, 34, 0.98);
+      color: #F8FAFC;
+      padding: 0.9rem 1rem;
+      width: min(440px, 92vw);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.85);
+      font-size: 0.76rem;
+    }
+    #brain-auth-dialog::backdrop { background: rgba(2, 6, 23, 0.72); }
     .slot-link-btn {
       background: none;
       border: none;
@@ -2599,6 +2679,7 @@ __WORKSPACE_LAYOUT_CSS__
 
     <!-- HONEST FULL-TRUTH DATA STATUS BANNER (ONLY VISIBLE WHEN LIVE TRUTH SOURCE IS MISSING) -->
     <div id="truth-status-banner" role="alert" style="display:none;"></div>
+    <div id="brain-auth-banner" role="region" aria-label="Sign-in required data sources" style="display:none;"></div>
 
     <!-- NON-BLOCKING NANOMACHINE SWARM ABILITY CASTING & ROLLING MU/SIGMA TIMEOUT/BACKOFF HUD -->
     <section id="nanomachine-swarm-hud" aria-label="Nanomachine Swarm Non-Blocking Ability Casting and Statistical Timeout HUD">
@@ -2943,6 +3024,32 @@ __WORKSPACE_LAYOUT_CSS__
     <div id="wm-forge-error" role="status" style="font-size:0.72rem;color:var(--amber);"></div>
   </dialog>
 __WORKSPACE_LAYOUT_DIALOG__
+  <dialog id="brain-auth-dialog" aria-labelledby="brain-auth-dialog-title">
+    <form method="dialog" onsubmit="submitBrainAuthDialog(event)" style="display:flex;flex-direction:column;gap:0.55rem;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+        <strong id="brain-auth-dialog-title" style="color:var(--cyan);font-size:0.84rem;">🔐 Connect User-Delegated Credentials</strong>
+        <button type="button" onclick="var d=$('brain-auth-dialog');if(d&&d.close)d.close();" aria-label="Close sign-in dialog" style="padding:0.15rem 0.45rem;border-color:var(--muted);color:var(--muted);">✕</button>
+      </div>
+      <div id="brain-auth-dialog-desc" style="color:#CBD5E1;line-height:1.4;">Sign in to unlock private operational data sources for your current browser session.</div>
+      <button type="button" id="brain-auth-open-login-btn" style="display:none;border-color:var(--cyan);color:var(--cyan);align-self:flex-start;">↗ Open Provider Sign-In</button>
+      <label style="display:flex;flex-direction:column;gap:0.2rem;font-size:0.72rem;color:var(--muted);">
+        <span>Provider / Harvester Key</span>
+        <input id="brain-auth-provider-input" type="text" value="gitlab_direct" required="required" style="padding:0.35rem 0.5rem;border-radius:6px;border:1px solid #334155;background:#020617;color:#F8FAFC;font-size:0.74rem;" />
+      </label>
+      <label style="display:flex;flex-direction:column;gap:0.2rem;font-size:0.72rem;color:var(--muted);">
+        <span>Session Token / Personal Access Token</span>
+        <input id="brain-auth-token-input" type="password" autocomplete="off" placeholder="Paste user-scoped access token..." required="required" style="padding:0.35rem 0.5rem;border-radius:6px;border:1px solid #334155;background:#020617;color:#F8FAFC;font-size:0.74rem;" />
+      </label>
+      <div style="font-size:0.69rem;color:var(--muted);">Stored only in this tab's sessionStorage; never shared across users.</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;margin-top:0.2rem;">
+        <button type="button" onclick="clearBrainDelegatedAuth()" style="border-color:var(--amber);color:var(--amber);">Sign Out All</button>
+        <div style="display:flex;gap:0.35rem;">
+          <button type="button" onclick="var d=$('brain-auth-dialog');if(d&&d.close)d.close();" style="border-color:var(--muted);color:var(--muted);">Cancel</button>
+          <button type="submit" style="border-color:var(--green);color:var(--green);font-weight:800;">Connect &amp; Refresh</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
   <button type="button" id="ask-brain-fab" aria-expanded="false" aria-controls="ask-brain-drawer" title="Open or close the Ask Brain query box" onclick="toggleAskBrainDrawer()">🧠 Ask Brain</button>
   <aside id="ask-brain-drawer" data-open="false" aria-label="Ask Brain Quick Query Box">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
@@ -3156,6 +3263,7 @@ __WORKSPACE_LAYOUT_DIALOG__
         if (this.mode === 'STANDALONE_MOCK') {
           this.catalog = STANDALONE_DEMO_DATASET;
           badge.textContent = 'STANDALONE_MOCK';
+          if (typeof renderBrainAuthBanner === 'function') renderBrainAuthBanner([], false);
           this.rebuildFastIndex();
           if (typeof window !== 'undefined' && typeof window.syncPrimaryCatalogToDatasetStore === 'function') window.syncPrimaryCatalogToDatasetStore(this.catalog);
           if (typeof window !== 'undefined' && typeof window.syncInlineWorldMapCatalog === 'function') window.syncInlineWorldMapCatalog();
@@ -3163,6 +3271,7 @@ __WORKSPACE_LAYOUT_DIALOG__
         }
         if (this.mode === 'CUSTOM_JSON_PACK') {
           badge.textContent = 'CUSTOM_JSON_PACK';
+          if (typeof renderBrainAuthBanner === 'function') renderBrainAuthBanner([], false);
           this.rebuildFastIndex();
           if (typeof window !== 'undefined' && typeof window.syncPrimaryCatalogToDatasetStore === 'function') window.syncPrimaryCatalogToDatasetStore(this.catalog);
           if (typeof window !== 'undefined' && typeof window.syncInlineWorldMapCatalog === 'function') window.syncInlineWorldMapCatalog();
@@ -3170,10 +3279,14 @@ __WORKSPACE_LAYOUT_DIALOG__
         }
         try {
           const scopeParam = this.currentScope ? ('?scope=' + encodeURIComponent(this.currentScope)) : '';
-          const res = await fetch((this.apiBase || '') + '/api/v1/graph/catalog' + scopeParam, {cache: 'no-store'});
+          const reqHeaders = typeof buildBrainAuthHeaders === 'function' ? buildBrainAuthHeaders() : {};
+          const res = await fetch((this.apiBase || '') + '/api/v1/graph/catalog' + scopeParam, {cache: 'no-store', headers: reqHeaders});
           const data = await res.json();
           if (res.ok && data && Array.isArray(data.nodes)) {
             this.catalog = data;
+            if (typeof renderBrainAuthBanner === 'function') {
+              renderBrainAuthBanner(data.auth_required_sources || [], Boolean(data.user_scoped));
+            }
             if (this.catalog && this.catalog.truth_mode && this.catalog.nodes.length === 0) {
               badge.textContent = 'TRUTH_NO_LIVE_DATA';
               if (truthBanner && truthBanner.style) {
@@ -3843,6 +3956,183 @@ __WORKSPACE_LAYOUT_DIALOG__
       }
     }
 
+    const BRAIN_DELEGATED_STORAGE_KEY = 'opscryer.brain.delegatedTokens.v1';
+
+    function isSafeBrainLoginUrl(raw) {
+      const s = String(raw || '').trim();
+      if (!s) return false;
+      if (s.indexOf('/') === 0 && s.indexOf('//') !== 0) return true;
+      try {
+        const origin = (window && window.location && window.location.origin) ? window.location.origin : 'https://localhost';
+        const u = new URL(s, origin);
+        return (u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password;
+      } catch (_err) {
+        return false;
+      }
+    }
+
+    function readBrainDelegatedTokens() {
+      try {
+        if (typeof window === 'undefined' || !window.sessionStorage) return {};
+        const raw = window.sessionStorage.getItem(BRAIN_DELEGATED_STORAGE_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+        const out = {};
+        Object.keys(parsed).forEach(k => {
+          const cleanK = String(k || '').trim().toLowerCase();
+          const cleanV = String(parsed[k] || '').trim();
+          if (/^[a-z0-9_.-]{1,64}$/.test(cleanK) && cleanV) out[cleanK] = cleanV;
+        });
+        return out;
+      } catch (_err) {
+        return {};
+      }
+    }
+
+    function writeBrainDelegatedTokens(tokenMap) {
+      try {
+        if (typeof window === 'undefined' || !window.sessionStorage) return;
+        const clean = {};
+        if (tokenMap && typeof tokenMap === 'object') {
+          Object.keys(tokenMap).forEach(k => {
+            const cleanK = String(k || '').trim().toLowerCase();
+            const cleanV = String(tokenMap[k] || '').trim();
+            if (/^[a-z0-9_.-]{1,64}$/.test(cleanK) && cleanV) clean[cleanK] = cleanV;
+          });
+        }
+        if (Object.keys(clean).length === 0) window.sessionStorage.removeItem(BRAIN_DELEGATED_STORAGE_KEY);
+        else window.sessionStorage.setItem(BRAIN_DELEGATED_STORAGE_KEY, JSON.stringify(clean));
+      } catch (_err) {
+      }
+    }
+
+    function buildBrainAuthHeaders() {
+      const toks = readBrainDelegatedTokens();
+      const keys = Object.keys(toks);
+      if (!keys.length) return {};
+      const payload = JSON.stringify(toks);
+      if (payload.length > 4096) return {};
+      return {'X-Brain-Delegated-Tokens': payload};
+    }
+
+    function renderBrainAuthBanner(sources, userScoped) {
+      const el = $('brain-auth-banner');
+      if (!el) return;
+      const list = Array.isArray(sources) ? sources.filter(Boolean) : [];
+      const activeTokens = readBrainDelegatedTokens();
+      const activeCount = Object.keys(activeTokens).length;
+      const hasSession = Boolean(userScoped) || activeCount > 0;
+      if (el.replaceChildren) el.replaceChildren();
+      if (list.length === 0 && !hasSession) {
+        if (el.style) el.style.display = 'none';
+        return;
+      }
+      if (el.style) el.style.display = 'flex';
+      const msgSpan = mk('span');
+      if (list.length > 0) {
+        const names = list.map(s => String(s.plugin || s.provider || 'source')).join(', ');
+        msgSpan.textContent = '🔐 Sign-in required to unlock private Brain data (' + names + ').';
+      } else {
+        msgSpan.textContent = '🔐 User-delegated session active (' + activeCount + ' provider).';
+      }
+      el.appendChild(msgSpan);
+      const actions = mk('div');
+      actions.style.cssText = 'display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;';
+      list.slice(0, 4).forEach(src => {
+        const btn = mk('button');
+        btn.type = 'button';
+        btn.textContent = 'Sign In (' + String(src.provider || src.plugin || 'source') + ')';
+        btn.style.cssText = 'border-color:var(--cyan);color:var(--cyan);font-weight:700;';
+        btn.onclick = () => openBrainAuthDialog(src);
+        actions.appendChild(btn);
+      });
+      if (hasSession) {
+        const outBtn = mk('button');
+        outBtn.type = 'button';
+        outBtn.textContent = 'Sign Out';
+        outBtn.style.cssText = 'border-color:var(--muted);color:var(--muted);';
+        outBtn.onclick = () => clearBrainDelegatedAuth();
+        actions.appendChild(outBtn);
+      }
+      el.appendChild(actions);
+    }
+
+    function openBrainAuthDialog(sourceInfo) {
+      const dlg = $('brain-auth-dialog');
+      const desc = $('brain-auth-dialog-desc');
+      const provInput = $('brain-auth-provider-input');
+      const tokInput = $('brain-auth-token-input');
+      const loginBtn = $('brain-auth-open-login-btn');
+      const info = (sourceInfo && typeof sourceInfo === 'object') ? sourceInfo : {};
+      const provKey = String(info.plugin || info.provider || 'gitlab_direct').trim();
+      if (provInput) provInput.value = provKey;
+      if (tokInput) tokInput.value = '';
+      if (desc) desc.textContent = String(info.message || ('Sign in to unlock ' + provKey + ' in your current browser session.'));
+      if (loginBtn) {
+        const loginUrl = String(info.login_url || '').trim();
+        if (isSafeBrainLoginUrl(loginUrl)) {
+          loginBtn.style.display = 'inline-flex';
+          loginBtn.onclick = () => openUrlOrPortal(loginUrl);
+        } else {
+          loginBtn.style.display = 'none';
+          loginBtn.onclick = null;
+        }
+      }
+      if (dlg && typeof dlg.showModal === 'function' && !dlg.open) dlg.showModal();
+      else if (dlg) dlg.setAttribute('open', 'open');
+      if (tokInput && typeof tokInput.focus === 'function') tokInput.focus();
+    }
+
+    async function refreshGraphAfterAuthChange() {
+      if (typeof loadUnifiedClusterAndSubsystemGraph === 'function' && SpatialGraphAdapter.mode === 'REMOTE_BACKEND_API') {
+        await loadUnifiedClusterAndSubsystemGraph(true);
+      } else if (SpatialGraphAdapter && typeof SpatialGraphAdapter.loadCatalog === 'function') {
+        await SpatialGraphAdapter.loadCatalog();
+      }
+    }
+
+    async function submitBrainAuthDialog(ev) {
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      const provEl = $('brain-auth-provider-input');
+      const tokEl = $('brain-auth-token-input');
+      const dlg = $('brain-auth-dialog');
+      const prov = provEl ? String(provEl.value || '').trim().toLowerCase() : '';
+      const tok = tokEl ? String(tokEl.value || '').trim() : '';
+      if (!/^[a-z0-9_.-]{1,64}$/.test(prov) || !tok) return;
+      const cur = readBrainDelegatedTokens();
+      cur[prov] = tok;
+      writeBrainDelegatedTokens(cur);
+      if (tokEl) tokEl.value = '';
+      if (dlg && typeof dlg.close === 'function' && dlg.open) dlg.close();
+      else if (dlg && dlg.removeAttribute) dlg.removeAttribute('open');
+      await refreshGraphAfterAuthChange();
+    }
+
+    async function clearBrainDelegatedAuth() {
+      const dlg = $('brain-auth-dialog');
+      writeBrainDelegatedTokens({});
+      renderBrainAuthBanner([], false);
+      if (dlg && typeof dlg.close === 'function' && dlg.open) dlg.close();
+      else if (dlg && dlg.removeAttribute) dlg.removeAttribute('open');
+      await refreshGraphAfterAuthChange();
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('message', ev => {
+        if (!ev || ev.origin !== window.location.origin) return;
+        const d = ev.data;
+        if (!d || typeof d !== 'object' || d.type !== 'opscryer:setDelegatedToken') return;
+        const prov = String(d.provider || '').trim().toLowerCase();
+        const tok = String(d.token || '').trim();
+        if (!/^[a-z0-9_.-]{1,64}$/.test(prov) || !tok) return;
+        const cur = readBrainDelegatedTokens();
+        cur[prov] = tok;
+        writeBrainDelegatedTokens(cur);
+        refreshGraphAfterAuthChange();
+      });
+    }
+
     function startEcosystemOverlayPoller() {
       if (ecosystemOverlayPollTimer || typeof setInterval !== 'function' || typeof fetch !== 'function' || !window.location || !window.location.hostname) return;
       ecosystemOverlayPollTimer = setInterval(async () => {
@@ -3850,8 +4140,12 @@ __WORKSPACE_LAYOUT_DIALOG__
         ecosystemPollBusy = true;
         try {
           const scopeParam = SpatialGraphAdapter.currentScope ? ('?scope=' + encodeURIComponent(SpatialGraphAdapter.currentScope)) : '';
-          const res = await fetch((SpatialGraphAdapter.apiBase || '') + '/api/v1/graph/catalog' + scopeParam, {cache: 'no-store'});
+          const reqHeaders = typeof buildBrainAuthHeaders === 'function' ? buildBrainAuthHeaders() : {};
+          const res = await fetch((SpatialGraphAdapter.apiBase || '') + '/api/v1/graph/catalog' + scopeParam, {cache: 'no-store', headers: reqHeaders});
           const data = await res.json();
+          if (data && typeof renderBrainAuthBanner === 'function') {
+            renderBrainAuthBanner(data.auth_required_sources || [], Boolean(data.user_scoped));
+          }
           const nextRev = data && data.ecosystem_revision ? String(data.ecosystem_revision) : '';
           if (nextRev && nextRev !== lastSeenEcosystemRevision) {
             lastSeenEcosystemRevision = nextRev;
@@ -5101,14 +5395,20 @@ __WORKSPACE_LAYOUT_JS__
       if (matchesEl && matchesEl.replaceChildren) matchesEl.replaceChildren();
       const apiBase = (SpatialGraphAdapter && SpatialGraphAdapter.apiBase) ? SpatialGraphAdapter.apiBase : (DEFAULT_API_BASE || '');
       try {
-        const res = await fetch((apiBase || '') + '/api/v1/live-cluster-ask?q=' + encodeURIComponent(q), {cache: 'no-store'});
+        const reqHeaders = typeof buildBrainAuthHeaders === 'function' ? buildBrainAuthHeaders() : {};
+        const res = await fetch((apiBase || '') + '/api/v1/live-cluster-ask?q=' + encodeURIComponent(q), {cache: 'no-store', headers: reqHeaders});
         const data = await res.json();
         if (!res.ok) {
           if (ansEl) ansEl.textContent = 'Ask Brain unavailable: ' + String((data && data.error) || ('HTTP ' + res.status));
           return;
         }
         if (ansEl) ansEl.textContent = String(data.answer || data.summary || 'No matching nodes found.');
+        const authSources = Array.isArray(data.auth_required_sources) ? data.auth_required_sources : [];
+        if (typeof renderBrainAuthBanner === 'function') renderBrainAuthBanner(authSources, Boolean(data.user_scoped));
         const qLinks = Array.isArray(data.quick_links) ? data.quick_links : [];
+        if (authSources.length > 0 && linksEl && linksEl.appendChild) {
+          linksEl.appendChild(SpatialGraphAdapter.makeNodeButton('🔐 Sign In (' + String(authSources[0].provider || authSources[0].plugin || 'source') + ')', 'AUTH', () => openBrainAuthDialog(authSources[0])));
+        }
         if (linksEl && linksEl.appendChild) {
           qLinks.slice(0, 6).forEach(lnk => {
             if (!lnk || !lnk.url) return;
@@ -5385,6 +5685,11 @@ __WORKSPACE_LAYOUT_JS__
     window.toggleDogfoodDataset = toggleDogfoodDataset;
     window.toggleAskBrainDrawer = toggleAskBrainDrawer;
     window.submitAskBrainDrawer = submitAskBrainDrawer;
+    window.openBrainAuthDialog = openBrainAuthDialog;
+    window.submitBrainAuthDialog = submitBrainAuthDialog;
+    window.clearBrainDelegatedAuth = clearBrainDelegatedAuth;
+    window.renderBrainAuthBanner = renderBrainAuthBanner;
+    window.buildBrainAuthHeaders = buildBrainAuthHeaders;
     window.focusDogfoodSuiteRoot = focusDogfoodSuiteRoot;
     window.runDogfoodSelfEval = runDogfoodSelfEval;
     window.onDatasetTreeSearchInput = onDatasetTreeSearchInput;
@@ -6388,7 +6693,9 @@ def _build_frontend_handler(default_api_base: str = "",
                         if scope_val:
                             qs_parts.insert(0, f"scope={urllib.parse.quote(scope_val)}")
                         st_b, brain_payload = _proxy_brain_json_request(
-                            brain_url, f"/api/v1/opscryer/graph?{'&'.join(qs_parts)}"
+                            brain_url,
+                            f"/api/v1/opscryer/graph?{'&'.join(qs_parts)}",
+                            extra_headers=_extract_brain_delegated_headers(self.headers),
                         )
                         if st_b >= 400 or not isinstance(brain_payload, dict) or not isinstance(brain_payload.get("nodes"), list):
                             err_body = brain_payload if isinstance(brain_payload, dict) else {"error": "Brain API unavailable"}
@@ -6441,7 +6748,9 @@ def _build_frontend_handler(default_api_base: str = "",
                         if scope_val:
                             qs_parts.insert(0, f"scope={urllib.parse.quote(scope_val)}")
                         st_b, brain_payload = _proxy_brain_json_request(
-                            brain_url, f"/api/v1/opscryer/graph?{'&'.join(qs_parts)}"
+                            brain_url,
+                            f"/api/v1/opscryer/graph?{'&'.join(qs_parts)}",
+                            extra_headers=_extract_brain_delegated_headers(self.headers),
                         )
                         if st_b >= 400 or not isinstance(brain_payload, dict) or not isinstance(brain_payload.get("nodes"), list):
                             err_body = brain_payload if isinstance(brain_payload, dict) else {"error": "Brain API unavailable"}
@@ -6501,7 +6810,9 @@ def _build_frontend_handler(default_api_base: str = "",
                             if scope_val:
                                 qs_parts.insert(0, f"scope={urllib.parse.quote(scope_val)}")
                             status_code, brain_payload = _proxy_brain_json_request(
-                                brain_url, f"/api/v1/opscryer/graph?{'&'.join(qs_parts)}"
+                                brain_url,
+                                f"/api/v1/opscryer/graph?{'&'.join(qs_parts)}",
+                                extra_headers=_extract_brain_delegated_headers(self.headers),
                             )
                             # Reject non-2xx Brain responses or malformed graph catalogs before computing layout
                             if status_code >= 400 or not isinstance(brain_payload, dict) or not isinstance(brain_payload.get("nodes"), list):
@@ -6561,6 +6872,7 @@ def _build_frontend_handler(default_api_base: str = "",
                         status_code, payload_out = _proxy_brain_json_request(
                             brain_url,
                             f"/api/v1/opscryer/graph?{'&'.join(qs_parts)}",
+                            extra_headers=_extract_brain_delegated_headers(self.headers),
                         )
                         self._send_json(status_code, payload_out)
                         return
@@ -6738,6 +7050,7 @@ def _build_frontend_handler(default_api_base: str = "",
                         status_code, brain_ask = _proxy_brain_json_request(
                             brain_url,
                             f"/api/v1/ask?q={urllib.parse.quote(question)}&live=0",
+                            extra_headers=_extract_brain_delegated_headers(self.headers),
                         )
                         if status_code == 200 and isinstance(brain_ask, dict):
                             self._send_json(200, brain_ask)
@@ -7017,13 +7330,30 @@ def _build_frontend_handler(default_api_base: str = "",
                 }
             )
 
+        def _drain_small_post_body(self) -> None:
+            """Drain bounded unread POST bodies (<=64 KiB) before early 4xx replies to prevent Windows TCP RST."""
+            raw_len = self.headers.get("Content-Length")
+            if not raw_len:
+                return
+            try:
+                n = int(raw_len)
+            except ValueError:
+                return
+            if 0 < n <= 65536:
+                try:
+                    self.rfile.read(n)
+                except OSError:
+                    pass
+
         def do_POST(self) -> None:
             try:
                 if not _is_permitted_gateway_host(self.headers.get("Host", "")):
+                    self._drain_small_post_body()
                     self._send_json(403, {"error": "Forbidden Host header"})
                     return
                 url = urlsplit(self.path)
                 if url.path in ("/healthz", "/readyz", "/metrics"):
+                    self._drain_small_post_body()
                     self._send_json(405, {"error": "method not allowed", "allowed_method": "GET"})
                     return
                 supported_post_routes = {
@@ -7050,6 +7380,7 @@ def _build_frontend_handler(default_api_base: str = "",
                     "/api/v1/world-map/unit-types",
                 }
                 if url.path not in supported_post_routes:
+                    self._drain_small_post_body()
                     if url.path.startswith("/api/v1/"):
                         self._send_json(405, {"error": "method not allowed", "allowed_method": "GET"})
                     else:
@@ -7057,11 +7388,13 @@ def _build_frontend_handler(default_api_base: str = "",
                     return
 
                 if url.query:
+                    self._drain_small_post_body()
                     self._send_json(400, {"error": "Invalid query parameters"})
                     return
 
                 post_ok, post_err_code, post_err_msg = _validate_post_request_security(self.headers)
                 if not post_ok:
+                    self._drain_small_post_body()
                     self._send_json(post_err_code, {"error": post_err_msg})
                     return
 

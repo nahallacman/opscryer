@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import socketserver
 import subprocess
 import sys
@@ -301,6 +303,187 @@ console.log('NODE_WORKSPACE_LAYOUT_OK');
             )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
         self.assertIn("NODE_WORKSPACE_LAYOUT_OK", proc.stdout)
+
+
+class UserDelegatedAuthTests(unittest.TestCase):
+    """Verify per-user delegated auth header sanitization, proxy forwarding, and browser Sign-In UI."""
+
+    def test_extract_brain_delegated_headers_whitelist_and_bounds(self) -> None:
+        clean = browser._extract_brain_delegated_headers(
+            {
+                "x-brain-delegated-tokens": '{"gitlab_direct":"tok-alice"}',
+                "X-Brain-Delegated-Provider": "gitlab_direct",
+                "X-Evil-Header": "must-drop",
+                "Authorization": "Bearer hijack",
+                "Cookie": "session=hijack",
+            }
+        )
+        self.assertEqual(
+            clean,
+            {
+                "X-Brain-Delegated-Tokens": '{"gitlab_direct":"tok-alice"}',
+                "X-Brain-Delegated-Provider": "gitlab_direct",
+            },
+        )
+        # Reject header injection (CR/LF/NUL) and oversized (>4096 bytes) payloads
+        rejected = browser._extract_brain_delegated_headers(
+            {
+                "X-Brain-Delegated-Token": "abc\r\nX-Injected: 1",
+                "X-Brain-Delegated-Provider": "bad\x00prov",
+                "X-Brain-Delegated-Tokens": "x" * 5000,
+            }
+        )
+        self.assertEqual(rejected, {})
+
+    def test_proxy_forwards_delegated_headers_per_request_without_cross_user_leak(self) -> None:
+        recorded_headers: list[dict[str, str | None]] = []
+
+        class _MockBrainHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                delegated = self.headers.get("X-Brain-Delegated-Tokens")
+                recorded_headers.append(
+                    {
+                        "path": self.path,
+                        "auth": self.headers.get("Authorization"),
+                        "delegated": delegated,
+                    }
+                )
+                is_alice = delegated is not None and "alice-tok" in delegated
+                if self.path.startswith("/api/v1/ask"):
+                    payload = {
+                        "user_scoped": is_alice,
+                        "answer": "alice private match" if is_alice else "sign in needed",
+                        "quick_links": [],
+                        "matches": [],
+                        "auth_required_sources": []
+                        if is_alice
+                        else [
+                            {
+                                "plugin": "gitlab_direct",
+                                "provider": "gitlab",
+                                "login_url": "https://gitlab.example.org/users/sign_in",
+                            }
+                        ],
+                    }
+                else:
+                    payload = {
+                        "user_scoped": is_alice,
+                        "nodes": (
+                            [{"id": "proj-alice-private", "label": "Alice App", "drilldown_children": []}]
+                            if is_alice
+                            else []
+                        ),
+                        "edges": [],
+                        "auth_required_sources": []
+                        if is_alice
+                        else [
+                            {
+                                "plugin": "gitlab_direct",
+                                "provider": "gitlab",
+                                "login_url": "https://gitlab.example.org/users/sign_in",
+                            }
+                        ],
+                    }
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        brain_srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockBrainHandler)
+        threading.Thread(target=brain_srv.serve_forever, daemon=True).start()
+        brain_url = f"http://127.0.0.1:{brain_srv.server_address[1]}"
+
+        front_srv = ThreadingHTTPServer(("127.0.0.1", 0), browser._build_frontend_handler())
+        threading.Thread(target=front_srv.serve_forever, daemon=True).start()
+        try:
+            with patch.dict(os.environ, {"OPSCRYER_BRAIN_API_TOKEN": "srv-secret"}, clear=False):
+                with patch.object(browser, "_get_brain_api_url", return_value=brain_url):
+                    # 1. Direct _proxy_brain_json_request preserves Authorization and sends extra delegated header.
+                    st_dir, body_dir = browser._proxy_brain_json_request(
+                        brain_url,
+                        "/api/v1/opscryer/graph?live=0",
+                        extra_headers={
+                            "X-Brain-Delegated-Tokens": '{"gitlab_direct":"alice-tok"}',
+                            "Authorization": "Bearer cannot-override",
+                        },
+                    )
+                    self.assertEqual(st_dir, 200)
+                    self.assertTrue(body_dir["user_scoped"])
+                    self.assertEqual(recorded_headers[-1]["auth"], "Bearer srv-secret")
+                    self.assertEqual(recorded_headers[-1]["delegated"], '{"gitlab_direct":"alice-tok"}')
+
+                    # 2. HTTP proxy on /api/v1/graph/catalog & /api/v1/live-cluster-ask isolates per request.
+                    host, port = front_srv.server_address
+                    conn = http.client.HTTPConnection(host, port, timeout=10)
+                    try:
+                        conn.request(
+                            "GET",
+                            "/api/v1/graph/catalog",
+                            headers={"X-Brain-Delegated-Tokens": '{"gitlab_direct":"alice-tok"}'},
+                        )
+                        r1 = json.loads(conn.getresponse().read().decode("utf-8"))
+                        self.assertTrue(r1["user_scoped"])
+                        self.assertEqual([n["id"] for n in r1["nodes"]], ["proj-alice-private"])
+
+                        # Subsequent anonymous caller receives NO delegated headers and NO Alice nodes.
+                        conn.request("GET", "/api/v1/graph/catalog")
+                        r2 = json.loads(conn.getresponse().read().decode("utf-8"))
+                        self.assertFalse(r2["user_scoped"])
+                        self.assertEqual(r2["nodes"], [])
+                        self.assertEqual(len(r2["auth_required_sources"]), 1)
+                        self.assertIsNone(recorded_headers[-1]["delegated"])
+
+                        conn.request(
+                            "GET",
+                            "/api/v1/live-cluster-ask?q=alice",
+                            headers={"X-Brain-Delegated-Tokens": '{"gitlab_direct":"alice-tok"}'},
+                        )
+                        r3 = json.loads(conn.getresponse().read().decode("utf-8"))
+                        self.assertTrue(r3["user_scoped"])
+                        self.assertEqual(r3["answer"], "alice private match")
+                    finally:
+                        conn.close()
+        finally:
+            front_srv.shutdown()
+            front_srv.server_close()
+            brain_srv.shutdown()
+            brain_srv.server_close()
+
+    def test_generated_index_html_has_delegated_signin_ui_and_valid_js(self) -> None:
+        index_html = (_PKG_DIR / "index.html").read_text(encoding="utf-8")
+        rendered_html = browser.render_standalone_browser_html()
+        for label, html in (("index.html", index_html), ("rendered", rendered_html)):
+            with self.subTest(source=label):
+                self.assertIn('id="brain-auth-banner"', html)
+                self.assertIn('id="brain-auth-dialog"', html)
+                self.assertIn("opscryer.brain.delegatedTokens.v1", html)
+                self.assertIn("buildBrainAuthHeaders", html)
+                self.assertIn("opscryer:setDelegatedToken", html)
+                self.assertIn("openBrainAuthDialog", html)
+                self.assertIn("submitBrainAuthDialog", html)
+                self.assertIn("clearBrainDelegatedAuth", html)
+
+        scripts = re.findall(r"<script[^>]*>(.*?)</script>", rendered_html, flags=re.DOTALL | re.IGNORECASE)
+        self.assertGreaterEqual(len(scripts), 1)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for idx, js in enumerate(scripts):
+                if not js.strip():
+                    continue
+                js_path = Path(tmpdir) / f"script_{idx}.js"
+                js_path.write_text(js, encoding="utf-8", newline="\n")
+                proc = subprocess.run(
+                    ["node", "--check", str(js_path)],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
 
 
 if __name__ == "__main__":
