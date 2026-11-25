@@ -671,7 +671,7 @@ def harvest_workspace_truth_graph(
         # 4. Requirements (ADRs, SKILL.md, SECURITY.md, requirements/docs markdown)
         if (
             lower_name in {"security.md", "epic_scope_manifest.md", "agents.md", "skill.md"}
-            or lower_rel.startswith(("docs/", ".ai/knowledge/", ".ai/skills/"))
+            or lower_rel.startswith(("docs/", ".ai/knowledge/", ".ai/design/", ".ai/plans/", ".ai/skills/"))
             and lower_name.endswith(".md")
         ):
             rid = f"req-{re.sub(r'[^a-z0-9]+', '-', lower_rel).strip('-')}"
