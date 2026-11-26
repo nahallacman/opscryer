@@ -2644,6 +2644,7 @@ __WORKSPACE_LAYOUT_CSS__
       <a href="/playbooks">📜 Playbooks</a>
       <a href="/simulator">🌪️ GameDay &amp; Replay</a>
       <a href="/scale">📈 60 FPS Scale</a>
+      <a href="/nodes">🖥️ Nodes</a>
       <a href="/metrics-live">📡 Live Metrics</a>
       <a href="/docs">📖 OpenAPI Docs</a>
     </div>
@@ -6742,6 +6743,14 @@ def _build_frontend_handler(default_api_base: str = "",
                     self._send_bytes(200, render_adapters_html().encode("utf-8"),
                                      "text/html; charset=utf-8")
                     return
+                if url.path == "/nodes":
+                    from live_metrics_poller import render_nodes_hardware_html
+
+                    if url.query:
+                        raise ValueError("Invalid query parameters")
+                    self._send_bytes(200, render_nodes_hardware_html().encode("utf-8"),
+                                     "text/html; charset=utf-8")
+                    return
                 if url.path == "/metrics-live":
                     from live_metrics_poller import render_live_metrics_html
 
@@ -6907,6 +6916,7 @@ def _build_frontend_handler(default_api_base: str = "",
                     "/api/v1/brain/scopes": set(),
                     "/api/v1/brain/status": set(),
                     "/api/v1/live-metrics": {"live"},
+                    "/api/v1/nodes/hardware-metrics": {"live"},
                     "/api/v1/two-act-status": {"act"},
                     "/api/v1/dogfood-zoom": {"node_id", "zoom_level"},
                     "/api/v1/oscal-summary": set(),
@@ -6986,7 +6996,7 @@ def _build_frontend_handler(default_api_base: str = "",
                 if (set(query) - allowed[url.path]
                         or any(len(values) != 1 for values in query.values())):
                     raise ValueError("Invalid query parameters")
-                if (url.path in {"/api/v1/graph/catalog", "/api/v1/live-metrics"}
+                if (url.path in {"/api/v1/graph/catalog", "/api/v1/live-metrics", "/api/v1/nodes/hardware-metrics"}
                         and query.get("live", ["0"])[0] not in {"0", "1"}):
                     raise ValueError("Invalid query parameters")
                 if url.path == "/api/v1/graph/catalog" and "scope" in query:
@@ -7275,6 +7285,24 @@ def _build_frontend_handler(default_api_base: str = "",
 
                     payload = poll_live_cluster_metrics(
                         allow_kubectl=query.get("live", ["0"])[0] == "1")
+                elif url.path == "/api/v1/nodes/hardware-metrics":
+                    from live_metrics_poller import poll_live_nodes_hardware_metrics
+
+                    live_flag = query.get("live", ["0"])[0] == "1"
+                    brain_cat = None
+                    brain_url = _get_brain_api_url()
+                    if brain_url:
+                        b_code, b_payload = _proxy_brain_json_request(
+                            brain_url,
+                            f"/api/v1/opscryer/graph?live={'1' if live_flag else '0'}",
+                            extra_headers=_extract_brain_delegated_headers(self.headers),
+                        )
+                        if b_code == 200 and isinstance(b_payload, dict):
+                            brain_cat = _filter_gateway_catalog_by_mls(b_payload)
+                    payload = poll_live_nodes_hardware_metrics(
+                        allow_kubectl=live_flag,
+                        brain_catalog=brain_cat,
+                    )
                 elif url.path == "/api/v1/two-act-status":
                     payload = build_two_act_browser_status(int(query.get("act", ["1"])[0]))
                 elif url.path == "/api/v1/dogfood-zoom":
