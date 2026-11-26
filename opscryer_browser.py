@@ -761,6 +761,84 @@ def _is_truth_mode_enabled() -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
+def _resolve_gateway_mls_clearance() -> tuple[int, list[str]]:
+    """Read OpsCryer gateway MLS viewer clearance from environment; fail closed to (0, []) on invalid values."""
+    raw_rank = os.environ.get("OPSCRYER_VIEWER_RANK", "0").strip()
+    try:
+        rank = int(raw_rank) if raw_rank else 0
+        if rank < 0:
+            rank = 0
+    except ValueError:
+        rank = 0
+    raw_comps = os.environ.get("OPSCRYER_VIEWER_COMPARTMENTS", "")
+    comps = sorted({c.strip() for c in raw_comps.split(",") if c.strip()})
+    return rank, comps
+
+
+def _filter_gateway_catalog_by_mls(payload: Any) -> Any:
+    """Apply fail-closed MLS dominance filtering to any spatial graph catalog served by the OpsCryer HTTP gateway."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("nodes"), list):
+        return payload
+    from opscryer.bridge.opscryer_bridge import _extract_node_mls, filter_spatial_catalog_by_clearance
+
+    had_posture = "security_posture" in payload
+    has_mls_nodes = any(isinstance(n, dict) and _extract_node_mls(n) is not None for n in payload.get("nodes", []))
+    explicit_env = bool(
+        os.environ.get("OPSCRYER_VIEWER_RANK", "").strip()
+        or os.environ.get("OPSCRYER_VIEWER_COMPARTMENTS", "").strip()
+    )
+    viewer_rank, viewer_comps = _resolve_gateway_mls_clearance()
+    filtered = filter_spatial_catalog_by_clearance(
+        payload,
+        viewer_rank=viewer_rank,
+        viewer_compartments=viewer_comps,
+        system_high=False,
+    )
+    posture = filtered.get("security_posture") or {}
+    # Preserve exact schema invariance on 100% unclassified catalogs unless MLS filtering occurred or env clearance was set.
+    if not (
+        had_posture
+        or has_mls_nodes
+        or explicit_env
+        or posture.get("stripped_opaque_count", 0) > 0
+        or posture.get("redacted_stub_count", 0) > 0
+    ):
+        filtered.pop("security_posture", None)
+    return filtered
+
+
+def _is_sse_chunk_permitted_by_mls(chunk: str, viewer_rank: int, viewer_compartments: list[str]) -> bool:
+    """Suppress SSE events whose embedded MLS metadata is not dominated by the active gateway clearance."""
+    from opscryer.bridge.opscryer_bridge import _extract_node_mls
+
+    comp_set = frozenset(viewer_compartments)
+    for line in chunk.splitlines():
+        if not line.startswith("data:"):
+            continue
+        raw_json = line[len("data:"):].strip()
+        if not raw_json:
+            continue
+        try:
+            obj = json.loads(raw_json)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        # Inspect both the outer event envelope and nested event.data payload for any MLS metadata.
+        candidates = [obj]
+        if isinstance(obj.get("data"), dict):
+            candidates.append(obj["data"])
+        for cand in candidates:
+            mls = _extract_node_mls(cand)
+            if mls is None:
+                continue
+            node_rank = int(mls.get("classification_rank", 0))
+            node_comps = frozenset(str(c).strip() for c in (mls.get("compartments") or []) if str(c).strip())
+            if not (viewer_rank >= node_rank and node_comps.issubset(comp_set)):
+                return False
+    return True
+
+
 def _get_truth_workspace_dir() -> Path | None:
     """Return an optional local workspace path configured via OPSCRYER_TRUTH_WORKSPACE."""
     raw = os.environ.get("OPSCRYER_TRUTH_WORKSPACE", "").strip()
@@ -7154,6 +7232,8 @@ def _build_frontend_handler(default_api_base: str = "",
                             f"/api/v1/opscryer/graph?{'&'.join(qs_parts)}",
                             extra_headers=_extract_brain_delegated_headers(self.headers),
                         )
+                        if status_code == 200:
+                            payload_out = _filter_gateway_catalog_by_mls(payload_out)
                         self._send_json(status_code, payload_out)
                         return
                     from cluster_diff_engine import DEFAULT_CATALOG_PATH
@@ -7189,6 +7269,7 @@ def _build_frontend_handler(default_api_base: str = "",
                             payload["rts_currencies"] = build_enriched_live_currencies()
                     if overlay_on and query.get("live", ["0"])[0] == "1":
                         payload = _apply_optional_ecosystem_overlay(payload)
+                    payload = _filter_gateway_catalog_by_mls(payload)
                 elif url.path == "/api/v1/live-metrics":
                     from live_metrics_poller import poll_live_cluster_metrics
 
@@ -7544,11 +7625,14 @@ def _build_frontend_handler(default_api_base: str = "",
                         self.end_headers()
 
                         try:
+                            sse_rank, sse_comps = _resolve_gateway_mls_clearance()
                             for chunk in stream_events_generator(
                                 since_seq=since_seq,
                                 topics=parsed_topics,
                                 max_events=parsed_max_events,
                             ):
+                                if not _is_sse_chunk_permitted_by_mls(chunk, sse_rank, sse_comps):
+                                    continue
                                 self.wfile.write(chunk.encode("utf-8"))
                                 self.wfile.flush()
                         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
