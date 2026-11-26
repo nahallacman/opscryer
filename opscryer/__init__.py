@@ -7,7 +7,7 @@ Inspecting package metadata does not import the application subsystems.
 
 from copy import deepcopy
 
-__version__ = '1.2.1'
+__version__ = '1.3.0'
 
 PACKAGE_SUBSYSTEMS = {
     'core': {
@@ -32,7 +32,7 @@ PACKAGE_SUBSYSTEMS = {
             'openbao_kms_provenance', 'oidc_rbac_verifier', 'chaos_blast_radius',
             'pqc_security', 'action_cards', 'cybersecurity_bridge',
             'mcp_bridge', 'gitops_promotion_bridge', 'itsm_chatops_bridge',
-            'flight_recorder',
+            'flight_recorder', 'host_snapshot_contract',
         ],
         'responsibility': 'Telemetry sanitization, security audits, compliance, and chaos isolation.',
     },
