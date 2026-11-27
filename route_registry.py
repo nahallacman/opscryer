@@ -64,6 +64,7 @@ HTML_PORTAL_ROUTES = (
     {"path": "/storage", "title": "Storage Cockpit", "subsystem": "portals", "module": "storage_zfs_cockpit"},
     {"path": "/secops", "title": "SecOps Cockpit", "subsystem": "portals", "module": "secops_vulnerability_cockpit"},
     {"path": "/metrics-live", "title": "Live Metrics", "subsystem": "live", "module": "live_metrics_poller"},
+    {"path": "/nodes", "title": "Live Nodes Hardware Metrics", "subsystem": "live", "module": "live_metrics_poller"},
     {"path": "/adapters", "title": "Environment Adapters", "subsystem": "portals", "module": "environment_adapters"},
     {"path": "/jev-eval", "title": "Jev Calibration Benchmark", "subsystem": "portals", "module": "jev_calibration_eval"},
     {"path": "/docs", "title": "API Documentation", "subsystem": "portals", "module": "openapi_spec"},
@@ -94,6 +95,9 @@ API_V1_ROUTES = {
     "/api/v1/live-metrics": {
         "allowed_params": {"live"}, "module": "live_metrics_poller", "subsystem": "live",
         "description": "Offline metrics or explicitly requested live collection."},
+    "/api/v1/nodes/hardware-metrics": {
+        "allowed_params": {"live"}, "module": "live_metrics_poller", "subsystem": "live",
+        "description": "Live or snapshot cluster node hardware metrics (CPU, RAM, GPU, disk, network, temperatures) with honest unavailable states."},
     "/api/v1/two-act-status": {
         "allowed_params": {"act"}, "module": "opscryer_browser", "subsystem": "portals",
         "description": "Two-act demonstration status."},

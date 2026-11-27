@@ -43,6 +43,7 @@ _ROUTES = {
     "storage-cockpit": ("Storage topology summary", ()),
     "secops-cockpit": ("Security posture catalog", ()),
     "live-metrics": ("Cluster metrics snapshot", ("live",)),
+    "nodes/hardware-metrics": ("Live cluster node hardware metrics with honest unavailable states", ("live",)),
     "environment-adapters": ("Environment adapter compatibility", ("adapter",)),
     "openapi.json": ("OpenAPI 3.1 contract", ()),
     "contract": ("Separable spatial graph OpenAPI contract", ()),

@@ -25,6 +25,7 @@ SHARED_PORTAL_LINKS: tuple[tuple[str, str], ...] = (
     ("/storage", "Storage"),
     ("/secops", "SecOps"),
     ("/metrics-live", "Live Metrics"),
+    ("/nodes", "Nodes"),
     ("/adapters", "Adapters"),
     ("/docs", "API Docs"),
     ("/scale", "Scale"),
