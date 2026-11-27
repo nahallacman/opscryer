@@ -4214,7 +4214,7 @@ __WORKSPACE_LAYOUT_DIALOG__
     function isTrustedDelegatedAuthOrigin(origin) {
       if (!origin || typeof origin !== 'string') return false;
       if (typeof window !== 'undefined' && window.location && origin === window.location.origin) return true;
-      // Allow explicitly configured trusted Backstage/parent origins (never wildcards).
+      /* Allow explicitly configured trusted Backstage/parent origins (never wildcards). */
       if (typeof OpsCryerHostSnapshotBridge !== 'undefined' && typeof OpsCryerHostSnapshotBridge.isTrustedOrigin === 'function') {
         return Boolean(OpsCryerHostSnapshotBridge.isTrustedOrigin(origin));
       }
@@ -4225,7 +4225,7 @@ __WORKSPACE_LAYOUT_DIALOG__
       window.addEventListener('message', ev => {
         if (!ev || !isTrustedDelegatedAuthOrigin(String(ev.origin || ''))) return;
         const isSameOrigin = Boolean(window.location && ev.origin === window.location.origin);
-        // Cross-origin delegated tokens are accepted strictly from window.parent (never sibling/popup frames).
+        /* Cross-origin delegated tokens are accepted strictly from window.parent (never sibling/popup frames). */
         if (!isSameOrigin && window.parent && ev.source && ev.source !== window.parent) return;
         const d = ev.data;
         if (!d || typeof d !== 'object') return;
