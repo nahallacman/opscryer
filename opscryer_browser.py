@@ -4135,6 +4135,20 @@ __WORKSPACE_LAYOUT_DIALOG__
         actions.appendChild(outBtn);
       }
       el.appendChild(actions);
+      if (list.length > 0 && typeof window !== 'undefined' && window.parent && window.parent !== window && typeof window.parent.postMessage === 'function' && typeof OpsCryerHostSnapshotBridge !== 'undefined' && typeof OpsCryerHostSnapshotBridge._collectConfiguredOrigins === 'function') {
+        const parentOrigins = OpsCryerHostSnapshotBridge._collectConfiguredOrigins(false);
+        if (parentOrigins.length > 0) {
+          const authReqPayload = {
+            type: 'opscryer:authRequired',
+            providers: list.map(s => String(s.provider || s.plugin || 'source').trim().toLowerCase()).filter(Boolean)
+          };
+          parentOrigins.forEach(targetOrigin => {
+            try {
+              window.parent.postMessage(authReqPayload, targetOrigin);
+            } catch (_e) {}
+          });
+        }
+      }
     }
 
     function openBrainAuthDialog(sourceInfo) {
@@ -4197,11 +4211,37 @@ __WORKSPACE_LAYOUT_DIALOG__
       await refreshGraphAfterAuthChange();
     }
 
+    function isTrustedDelegatedAuthOrigin(origin) {
+      if (!origin || typeof origin !== 'string') return false;
+      if (typeof window !== 'undefined' && window.location && origin === window.location.origin) return true;
+      /* Allow explicitly configured trusted Backstage/parent origins (never wildcards). */
+      if (typeof OpsCryerHostSnapshotBridge !== 'undefined' && typeof OpsCryerHostSnapshotBridge.isTrustedOrigin === 'function') {
+        return Boolean(OpsCryerHostSnapshotBridge.isTrustedOrigin(origin));
+      }
+      return false;
+    }
+
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('message', ev => {
-        if (!ev || ev.origin !== window.location.origin) return;
+        if (!ev || !isTrustedDelegatedAuthOrigin(String(ev.origin || ''))) return;
+        const isSameOrigin = Boolean(window.location && ev.origin === window.location.origin);
+        /* Cross-origin delegated tokens are accepted strictly from window.parent (never sibling/popup frames). */
+        if (!isSameOrigin && window.parent && ev.source && ev.source !== window.parent) return;
         const d = ev.data;
-        if (!d || typeof d !== 'object' || d.type !== 'opscryer:setDelegatedToken') return;
+        if (!d || typeof d !== 'object') return;
+        if (d.type === 'opscryer:clearDelegatedToken') {
+          const clearProv = String(d.provider || '').trim().toLowerCase();
+          if (clearProv && /^[a-z0-9_.-]{1,64}$/.test(clearProv)) {
+            const cur = readBrainDelegatedTokens();
+            delete cur[clearProv];
+            writeBrainDelegatedTokens(cur);
+          } else {
+            writeBrainDelegatedTokens({});
+          }
+          refreshGraphAfterAuthChange();
+          return;
+        }
+        if (d.type !== 'opscryer:setDelegatedToken') return;
         const prov = String(d.provider || '').trim().toLowerCase();
         const tok = String(d.token || '').trim();
         if (!/^[a-z0-9_.-]{1,64}$/.test(prov) || !tok) return;
