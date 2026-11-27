@@ -80,6 +80,7 @@ _ROUTES = {
     "flight-recorder/replay": ("Deterministically verify and replay a Flight Recorder incident capsule at 1x-100x speed", ()),
     "world-map/layout": ("Deterministic 2.5D/3D World Map layout with unit-type clustering", ("scope", "mode", "nodes")),
     "world-map/unit-types": ("List or register dynamic World Map unit types and sanitized icons", ()),
+    "world-map-2d/layout": ("Standalone orthographic 2D World Map layout decoupled from 2.5D/3D projection", ("scope", "mode", "nodes")),
     "graph/levels": ("7-level Knowledge Graph breakdown and selection-scoped stats", ("node_ids", "scope")),
     "datasets/dogfood": ("Configurable 3-tool self-dogfood dataset (opscryer, brain, meshworks) with optional self-eval", ("eval",)),
     "datasets/tree": ("Normalized dataset tree hierarchy with DFS pre-order intervals and initial inclusion mask", ("include_dogfood", "scope")),
