@@ -71,12 +71,12 @@ class RouteRegistryTests(unittest.TestCase):
     def test_summary_counts_and_independence(self):
         summary = build_route_registry_summary()
         self.assertEqual(summary["total_html_routes"], 24)
-        self.assertEqual(summary["total_api_routes"], 74)
+        self.assertEqual(summary["total_api_routes"], 75)
         self.assertEqual(summary["by_subsystem"], {
             "core": {"html_routes": 0, "api_routes": 12},
             "live": {"html_routes": 2, "api_routes": 10},
             "security": {"html_routes": 0, "api_routes": 21},
-            "portals": {"html_routes": 22, "api_routes": 31},
+            "portals": {"html_routes": 22, "api_routes": 32},
         })
         json.dumps(summary)
         summary["by_subsystem"]["core"]["api_routes"] = -1
