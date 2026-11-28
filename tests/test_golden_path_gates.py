@@ -292,23 +292,55 @@ class TestSixGateAudit(unittest.TestCase):
         self.assert_failed_gate("graph_contract")
 
     def test_commit_subject_allows_multiparent_merge_but_rejects_single_parent_merge(self):
-        # Single-parent commit imitating a merge commit subject must still fail Conventional Commits.
-        self.git("-c", "core.hooksPath=", "commit", "--quiet", "--allow-empty", "-m", "Merge branch 'feat/x' into 'main'")
-        self.assert_failed_gate("commit_subject")
+        # Single-parent commits imitating GitLab or GitHub merge commit subjects must still fail Conventional Commits.
+        for fake_subject in (
+            "Merge branch 'feat/x' into 'main'",
+            "Merge pull request #1 from nahallacman/release/v1.4.0",
+            f"Merge {'a' * 40} into {'b' * 40}",
+        ):
+            with self.subTest(fake_subject=fake_subject):
+                self.git("-c", "core.hooksPath=", "commit", "--quiet", "--allow-empty", "-m", fake_subject)
+                self.assert_failed_gate("commit_subject")
+                self.git("reset", "--hard", "HEAD~1", "--quiet")
 
-        # Reset back to valid commit, create a topic branch, and verify a real 2-parent merge passes.
-        self.git("reset", "--hard", "HEAD~1", "--quiet")
+        # Create a topic branch and verify genuine 2-parent GitLab, GitHub PR, and GitHub Actions merges pass.
         default_branch = self.git("rev-parse", "--abbrev-ref", "HEAD").decode("utf-8").strip()
         self.git("checkout", "-b", "feat/x", "--quiet")
         self.write("feature.txt", b"external graph test\n")
         self.git("add", "feature.txt")
         self.git("-c", "core.hooksPath=", "commit", "--quiet", "-m", "feat: add external graph doc")
         self.git("checkout", default_branch, "--quiet")
+
+        # Arbitrary non-platform 2-parent merge subjects must still fail closed.
         self.git(
             "-c", "core.hooksPath=",
-            "merge", "--no-ff", "feat/x", "-m", "Merge branch 'feat/x' into 'main'", "--quiet",
+            "merge", "--no-ff", "feat/x", "-m", "WIP merge without conventional subject", "--quiet",
         )
-        self.assertTrue(self.audit()["passed"])
+        self.assert_failed_gate("commit_subject")
+        self.git("reset", "--hard", "HEAD~1", "--quiet")
+
+        for merge_subject in (
+            "Merge branch 'feat/x' into 'main'",
+            "Merge pull request #1 from nahallacman/release/v1.4.0",
+            f"Merge {'a' * 40} into {'b' * 40}",
+        ):
+            with self.subTest(merge_subject=merge_subject):
+                self.git(
+                    "-c", "core.hooksPath=",
+                    "merge", "--no-ff", "feat/x", "-m", merge_subject, "--quiet",
+                )
+                self.assertTrue(self.audit()["passed"])
+                if merge_subject.startswith("Merge pull request "):
+                    # Shallow CI checkouts (fetch-depth: 1) graft away git-log %P parents; raw cat-file must still pass.
+                    shallow_dir = Path(tempfile.mkdtemp())
+                    self.addCleanup(shutil.rmtree, shallow_dir, True)
+                    subprocess.run(
+                        ["git", "clone", "-c", "core.autocrlf=false", "--no-local", "--depth", "1", "--quiet",
+                         self.root.as_posix(), str(shallow_dir)],
+                        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    )
+                    self.assertTrue(gates.run_six_gate_prepush_audit(shallow_dir)["passed"])
+                self.git("reset", "--hard", "HEAD~1", "--quiet")
 
 
 if __name__ == "__main__":
