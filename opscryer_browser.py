@@ -2629,6 +2629,7 @@ __WORKSPACE_LAYOUT_CSS__
   <nav class="page-navigation" aria-label="Portal navigation">
     <div class="nav-pill-group">
       <a href="/world-map">🌐 Spatial Map (2D/2.5D/3D)</a>
+      <a href="/map-2d">🗺️ 2D World Map</a>
       <a href="/chat">Ticket Concierge Portal</a>
       <a href="/tactical-deck" style="border-color:var(--amber);color:var(--amber);">Tactical Deck</a>
       <a href="/hub">🧭 Suite Hub</a>
@@ -4016,7 +4017,7 @@ __WORKSPACE_LAYOUT_DIALOG__
         a.addEventListener('click', ev => {
           if (ev && (ev.ctrlKey || ev.metaKey || ev.shiftKey)) return;
           const href = a.getAttribute ? a.getAttribute('href') : '';
-          if (href && href.startsWith('/') && href !== '/world-map') {
+          if (href && href.startsWith('/') && href !== '/world-map' && href !== '/map-2d') {
             if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
             openIntegratedOpsTool(href, true);
           }
@@ -6922,6 +6923,32 @@ def _build_frontend_handler(default_api_base: str = "",
                     self._send_bytes(200, render_world_map_html(catalog=wm_catalog).encode("utf-8"),
                                      "text/html; charset=utf-8")
                     return
+                if url.path == "/map-2d":
+                    from world_map_2d_standalone import render_2d_world_map_html
+
+                    if url.query:
+                        raise ValueError("Invalid query parameters")
+                    brain_url = _get_brain_api_url()
+                    wm2d_catalog: dict[str, Any] | None = None
+                    if brain_url:
+                        st_b, brain_payload = _proxy_brain_json_request(
+                            brain_url,
+                            "/api/v1/opscryer/graph?live=0",
+                            extra_headers=_extract_brain_delegated_headers(self.headers),
+                        )
+                        if st_b == 200 and isinstance(brain_payload, dict) and isinstance(brain_payload.get("nodes"), list):
+                            wm2d_catalog = brain_payload
+                        elif _is_truth_mode_enabled():
+                            wm2d_catalog = _build_empty_truth_catalog(
+                                str((brain_payload or {}).get("error") or f"Brain API returned HTTP {st_b}")
+                            )
+                    if wm2d_catalog is None:
+                        overlay_on = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
+                        wm2d_catalog = deepcopy(self._get_unified_catalog(include_ecosystem=overlay_on))
+                    wm2d_catalog = _filter_gateway_catalog_by_mls(wm2d_catalog)
+                    self._send_bytes(200, render_2d_world_map_html(catalog=wm2d_catalog).encode("utf-8"),
+                                     "text/html; charset=utf-8")
+                    return
                 if url.path in ("/chat", "/portal") and not url.query:
                     from ticket_chat_portal import render_concierge_chat_html
 
@@ -7017,6 +7044,7 @@ def _build_frontend_handler(default_api_base: str = "",
                     "/api/v1/flight-recorder/replay": set(),
                     "/api/v1/world-map/layout": {"scope", "mode", "nodes"},
                     "/api/v1/world-map/unit-types": set(),
+                    "/api/v1/world-map-2d/layout": {"scope", "mode", "nodes"},
                     "/api/v1/graph/levels": {"node_ids", "scope"},
                     "/api/v1/datasets/dogfood": {"eval"},
                     "/api/v1/datasets/tree": {"include_dogfood", "scope"},
@@ -7232,6 +7260,41 @@ def _build_frontend_handler(default_api_base: str = "",
                             overlay_on = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
                             wm_catalog = deepcopy(self._get_unified_catalog(include_ecosystem=overlay_on))
                     payload = build_world_map_layout(wm_catalog, mode=mode_val, scope=scope_val)
+                elif url.path == "/api/v1/world-map-2d/layout":
+                    from world_map_2d_standalone import WORLD_MAP_2D_MODES, build_2d_world_map_layout
+
+                    mode_val = query.get("mode", ["domain_grid"])[0]
+                    if mode_val not in WORLD_MAP_2D_MODES:
+                        raise ValueError("Invalid query parameters")
+                    scope_val = query.get("scope", [""])[0]
+                    if "scope" in query and not re.match(r"^[a-zA-Z0-9_.-]{1,64}$", scope_val):
+                        raise ValueError("Invalid query parameters")
+                    if "nodes" in query:
+                        from scale_benchmark import _parse_scale_nodes, generate_synthetic_enterprise_graph
+
+                        wm2d_catalog = generate_synthetic_enterprise_graph(_parse_scale_nodes(query["nodes"][0]))
+                    else:
+                        brain_url = _get_brain_api_url()
+                        if brain_url:
+                            qs_parts = ["live=0"]
+                            if scope_val:
+                                qs_parts.insert(0, f"scope={urllib.parse.quote(scope_val)}")
+                            status_code, brain_payload = _proxy_brain_json_request(
+                                brain_url,
+                                f"/api/v1/opscryer/graph?{'&'.join(qs_parts)}",
+                                extra_headers=_extract_brain_delegated_headers(self.headers),
+                            )
+                            # Reject non-2xx Brain responses or malformed graph catalogs before building 2D layout.
+                            if status_code >= 400 or not isinstance(brain_payload, dict) or not isinstance(brain_payload.get("nodes"), list):
+                                err_body = brain_payload if isinstance(brain_payload, dict) else {"error": "Brain API unavailable"}
+                                self._send_json(status_code if status_code >= 400 else 503, err_body)
+                                return
+                            wm2d_catalog = brain_payload
+                        else:
+                            overlay_on = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
+                            wm2d_catalog = deepcopy(self._get_unified_catalog(include_ecosystem=overlay_on))
+                    wm2d_catalog = _filter_gateway_catalog_by_mls(wm2d_catalog)
+                    payload = build_2d_world_map_layout(wm2d_catalog, mode=mode_val, scope=scope_val)
                 elif url.path == "/api/v1/brain/scopes":
                     brain_url = _get_brain_api_url()
                     if not brain_url:

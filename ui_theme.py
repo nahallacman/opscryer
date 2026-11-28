@@ -31,6 +31,7 @@ SHARED_PORTAL_LINKS: tuple[tuple[str, str], ...] = (
     ("/scale", "Scale"),
     ("/tactical-deck", "Tactical Deck"),
     ("/world-map", "Spatial Map (2D/2.5D/3D)"),
+    ("/map-2d", "2D World Map"),
 )
 
 

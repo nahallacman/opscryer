@@ -96,6 +96,7 @@ py-modules = [
     "ui_theme",
     "unit_archetypes",
     "webhook_notifier",
+    "world_map_2d_standalone",
     "world_map_engine",
     "workspace_layout",
     "yaml_shim",

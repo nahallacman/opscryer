@@ -70,6 +70,7 @@ HTML_PORTAL_ROUTES = (
     {"path": "/docs", "title": "API Documentation", "subsystem": "portals", "module": "openapi_spec"},
     {"path": "/tactical-deck", "title": "Tactical Security & Federation Deck", "subsystem": "portals", "module": "tactical_security_deck"},
     {"path": "/world-map", "title": "2.5D RTS Knowledge Graph World Map", "subsystem": "portals", "module": "world_map_engine"},
+    {"path": "/map-2d", "title": "Standalone 2D Orthographic World Map", "subsystem": "portals", "module": "world_map_2d_standalone"},
 )
 
 
@@ -278,6 +279,9 @@ API_V1_ROUTES = {
     "/api/v1/world-map/unit-types": {
         "allowed_params": set(), "module": "unit_archetypes", "subsystem": "portals",
         "description": "List built-in and custom World Map unit archetypes or register a custom unit type via POST."},
+    "/api/v1/world-map-2d/layout": {
+        "allowed_params": {"scope", "mode", "nodes"}, "module": "world_map_2d_standalone", "subsystem": "portals",
+        "description": "Standalone orthographic 2D World Map layout decoupled from the 2.5D/3D spatial projection engine."},
     "/api/v1/graph/levels": {
         "allowed_params": {"node_ids", "scope"}, "module": "graph_layers", "subsystem": "portals",
         "description": "7-level Knowledge Graph breakdown (Project, Feature, Include/Dependency, Requirement, Test, Deployment, Contract) and selection stats."},
