@@ -25,6 +25,20 @@ _FORBIDDEN_GRAPH_FILENAME = re.compile(r"(?:company|enterprise|internal|private|
 _SUBJECT = re.compile(
     r"(?:feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)"
     r"(?:\([a-z0-9][a-z0-9._/-]*\))?!?: [^\s]+(?: [^\s]+)*")
+_GIT_OID = re.compile(r"^[0-9a-f]{40,64}$")
+_GITHUB_PR_MERGE_SUBJECT = re.compile(r"^Merge pull request #\d+ from [^\s]+$")
+_GITHUB_ACTIONS_MERGE_SUBJECT = re.compile(r"^Merge [0-9a-f]{7,40} into [0-9a-f]{7,40}$")
+
+
+def _is_permitted_platform_merge_subject(subject):
+    """Return whether a merge commit subject matches GitLab or GitHub platform merge formats."""
+    # Permit GitLab branch merges, GitHub PR merges, and GitHub Actions synthetic PR merge refs
+    # strictly when paired with a verified multi-parent Git commit object.
+    return (
+        subject.startswith("Merge branch ")
+        or _GITHUB_PR_MERGE_SUBJECT.fullmatch(subject) is not None
+        or _GITHUB_ACTIONS_MERGE_SUBJECT.fullmatch(subject) is not None
+    )
 
 
 def verify_public_cli_entrypoints(repo_root=None) -> dict:
@@ -261,12 +275,18 @@ def run_six_gate_prepush_audit(root_dir=None):
             rev_lines = git("rev-parse", "--is-inside-work-tree", "--show-prefix").splitlines()
             if len(rev_lines) < 1 or rev_lines[0].strip() != b"true" or (len(rev_lines) > 1 and rev_lines[1].strip()):
                 raise ValueError("not repository root")
-        head_info = git("log", "-1", "--format=%P%n%s").decode("utf-8").removesuffix("\n")
-        parents_line, _, subject = head_info.partition("\n")
-        parents = parents_line.strip().split()
+        # Read raw commit headers so shallow CI checkouts (fetch-depth: 1) still expose true merge parents.
+        raw_head = git("cat-file", "-p", "HEAD").decode("utf-8", errors="replace")
+        header_block, _, _ = raw_head.partition("\n\n")
+        parents = [
+            line[7:].strip()
+            for line in header_block.splitlines()
+            if line.startswith("parent ") and _GIT_OID.fullmatch(line[7:].strip()) is not None
+        ]
+        subject = git("log", "-1", "--format=%s").decode("utf-8").removesuffix("\n")
         gates["commit_subject"]["checked"] += 1
-        # Permit genuine multi-parent GitLab merge commits on default branches while keeping single-parent commits strict.
-        if len(parents) >= 2 and subject.startswith("Merge branch "):
+        # Permit genuine multi-parent GitLab/GitHub merge commits while keeping single-parent commits strict.
+        if len(parents) >= 2 and _is_permitted_platform_merge_subject(subject):
             gates["commit_subject"]["violations"] = 0
             gates["commit_subject"]["passed_count"] += 1
         else:

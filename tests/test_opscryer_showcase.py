@@ -165,7 +165,7 @@ class ShowcaseTests(unittest.TestCase):
 
             def local_git_only(args, **kwargs):
                 self.assertEqual(args[0], "git")
-                self.assertIn(args[3], ("rev-parse", "ls-files", "log"))
+                self.assertIn(args[3], ("rev-parse", "ls-files", "log", "cat-file"))
                 return original_run(args, **kwargs)
 
             run = stack.enter_context(patch("subprocess.run", side_effect=local_git_only))
@@ -187,7 +187,7 @@ class ShowcaseTests(unittest.TestCase):
         harvest.assert_not_called()
         for invocation in run.call_args_list:
             self.assertEqual(invocation.args[0][0], "git")
-            self.assertIn(invocation.args[0][3], ("rev-parse", "ls-files", "log"))
+            self.assertIn(invocation.args[0][3], ("rev-parse", "ls-files", "log", "cat-file"))
 
     def test_invalid_wave_b6_evidence_fails_privately(self):
         for module, function, invalid in (
