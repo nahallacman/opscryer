@@ -12,7 +12,9 @@
  */
 
 export const OPSCRYER_READY_EVENT = 'opscryer:ready';
+export const OPSCRYER_LEGACY_READY_EVENT = 'OPSCRYER_READY';
 export const OPSCRYER_AUTH_REQUIRED_EVENT = 'opscryer:authRequired';
+export const OPSCRYER_DELEGATED_TOKEN_ACK_EVENT = 'opscryer:delegatedTokenAck';
 export const OPSCRYER_SET_TOKEN_EVENT = 'opscryer:setDelegatedToken';
 export const OPSCRYER_CLEAR_TOKEN_EVENT = 'opscryer:clearDelegatedToken';
 export const DEFAULT_OPSCRYER_URL = 'http://localhost:8088';
@@ -46,7 +48,8 @@ export interface ClearDelegatedTokenPostMessage {
 
 export type OpscryerIframeEvent =
   | { kind: 'ready' }
-  | { kind: 'authRequired'; providers: string[] };
+  | { kind: 'authRequired'; providers: string[] }
+  | { kind: 'delegatedTokenAck'; provider: string; accepted: boolean };
 
 export function resolveOpscryerTargetOrigin(
   rawUrl: string | undefined,
@@ -116,21 +119,39 @@ export function buildClearDelegatedTokenMessage(
 }
 
 export function parseOpscryerIframeEvent(
-  event: { origin?: string; data?: unknown } | null | undefined,
+  event: { origin?: string; source?: unknown; data?: unknown } | null | undefined,
   expectedOrigin: string,
+  expectedSource: unknown,
 ): OpscryerIframeEvent | null {
-  if (!event || !expectedOrigin || expectedOrigin === '*') {
-    return null;
-  }
-  if (event.origin !== expectedOrigin) {
+  // Reject missing payloads, wildcard origins, missing iframe Window refs, or mismatched origin/source.
+  if (
+    !event ||
+    !expectedOrigin ||
+    expectedOrigin === '*' ||
+    !expectedSource ||
+    event.origin !== expectedOrigin ||
+    event.source !== expectedSource
+  ) {
     return null;
   }
   const d = event.data as Record<string, unknown> | null | undefined;
   if (!d || typeof d !== 'object') {
     return null;
   }
-  if (d.type === OPSCRYER_READY_EVENT) {
+  if (
+    d.type === OPSCRYER_READY_EVENT ||
+    d.type === OPSCRYER_LEGACY_READY_EVENT
+  ) {
     return { kind: 'ready' };
+  }
+  if (d.type === OPSCRYER_DELEGATED_TOKEN_ACK_EVENT) {
+    const provider = String(d.provider ?? '')
+      .trim()
+      .toLowerCase();
+    if (!PROVIDER_SLUG_RE.test(provider) || typeof d.accepted !== 'boolean') {
+      return null;
+    }
+    return { kind: 'delegatedTokenAck', provider, accepted: d.accepted };
   }
   if (d.type === OPSCRYER_AUTH_REQUIRED_EVENT) {
     const rawProviders = Array.isArray(d.providers) ? d.providers : [];

@@ -49,9 +49,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "port": 8088,
     "dataset_path": "",
     "read_only_public_mode": True,
-    # ITSM & Jev System One
+    # ITSM & System-1 Triage Engine (generic triage_* keys with jev_* compatibility aliases)
     "itsm_provider_name": "Enterprise Service Desk",
     "ollama_url": "http://localhost:11434",
+    "triage_provider": "ollama",
+    "triage_model": "llama3.2:3b",
+    "triage_min_confidence": 0.80,
     "jev_provider": "ollama",
     "jev_model": "llama3.2:3b",
     "jev_min_confidence": 0.80,
@@ -267,6 +270,17 @@ def _load_env_config(environ: Mapping[str, str] | None = None) -> dict[str, Any]
             env_cfg["openai_base_url"] = v
         elif k == "OPENAI_MODEL" and "jev_model" not in env_cfg:
             env_cfg["jev_model"] = v
+            env_cfg.setdefault("triage_model", v)
+    # Mirror generic triage_* and legacy jev_* env keys when only one alias is provided.
+    for generic_k, legacy_k in (
+        ("triage_provider", "jev_provider"),
+        ("triage_model", "jev_model"),
+        ("triage_min_confidence", "jev_min_confidence"),
+    ):
+        if generic_k in env_cfg and legacy_k not in env_cfg:
+            env_cfg[legacy_k] = env_cfg[generic_k]
+        elif legacy_k in env_cfg and generic_k not in env_cfg:
+            env_cfg[generic_k] = env_cfg[legacy_k]
     return env_cfg
 
 

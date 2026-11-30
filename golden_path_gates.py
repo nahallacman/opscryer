@@ -175,9 +175,33 @@ _MAC_CISCO_RE = re.compile(
     rb"(?<![\w.])(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}(?!\w|\.[0-9a-f])",
     re.IGNORECASE,
 )
-_TOKEN_PREFIXES = (b"gh" + b"o_", b"gh" + b"p_", b"gl" + b"pat-", b"s" + b"k-")
+_TOKEN_PREFIXES = (
+    b"gh" + b"o_",
+    b"gh" + b"p_",
+    b"github_" + b"pat_",
+    b"gl" + b"pat-",
+    b"s" + b"k-",
+)
 _TOKEN_RE = re.compile(
     rb"(?<![A-Za-z0-9_])(?:" + b"|".join(_TOKEN_PREFIXES) + rb")[A-Za-z0-9_-]+"
+)
+_AWS_ACCESS_KEY_RE = re.compile(
+    rb"(?<![A-Za-z0-9])" + b"AK" + b"IA" + rb"[0-9A-Z]{16}(?![A-Za-z0-9])"
+)
+_PEM_PRIVATE_KEY_RE = re.compile(
+    rb"-----" + b"BEGIN " + rb"(?:[A-Z0-9 ]+ )?" + b"PRIVATE " + b"KEY-----"
+)
+_PRIVATE_DOMAIN_RE = re.compile(
+    rb"(?<![A-Za-z0-9_-])(?:"
+    + b"home" + rb"\." + b"arpa"
+    + rb"|"
+    + b"duckdns" + rb"\." + b"org"
+    + rb")(?![A-Za-z0-9_-])",
+    re.IGNORECASE,
+)
+_GITLAB_CI_ALLOWLIST_HOSTS_RE = re.compile(
+    rb"(?<![A-Za-z0-9_.-])(?:gitlab|harbor)\." + b"home" + rb"\." + b"arpa(?![A-Za-z0-9_-])",
+    re.IGNORECASE,
 )
 
 
@@ -194,8 +218,11 @@ def _opsec_count(content):
         count += address.is_global and not address.is_multicast
     count += sum(1 for _ in _MAC_COLON_RE.finditer(content))
     count += sum(1 for _ in _MAC_CISCO_RE.finditer(content))
-    # Match token starts, not suffixes of words such as HTML risk-register IDs.
+    # Match token starts, AWS access keys, PEM private keys, and private homelab domains.
     count += sum(1 for _ in _TOKEN_RE.finditer(content))
+    count += sum(1 for _ in _AWS_ACCESS_KEY_RE.finditer(content))
+    count += sum(1 for _ in _PEM_PRIVATE_KEY_RE.finditer(content))
+    count += sum(1 for _ in _PRIVATE_DOMAIN_RE.finditer(content))
     return count
 
 
@@ -303,7 +330,12 @@ def run_six_gate_prepush_audit(root_dir=None):
                 content = path.read_bytes()
             relative = path.relative_to(root).as_posix().encode("utf-8")
             gates["opsec"]["checked"] += 1
-            file_opsec_violations = _opsec_count(relative + b"\n" + content)
+            scan_content = content
+            # Root .gitlab-ci.yml references internal Golden Path component/registry hosts only;
+            # still scan it for all secrets, keys, WAN IPs, MACs, and any other private domains.
+            if relative == b".gitlab-ci.yml":
+                scan_content = _GITLAB_CI_ALLOWLIST_HOSTS_RE.sub(b"ci.example.invalid", scan_content)
+            file_opsec_violations = _opsec_count(relative + b"\n" + scan_content)
             if path.name == ".env" or (path.name.startswith(".env.") and path.name != ".env.example"):
                 file_opsec_violations += 1
             # Reject live, company, enterprise, or personal Knowledge Graph files committed inside the tool repo.

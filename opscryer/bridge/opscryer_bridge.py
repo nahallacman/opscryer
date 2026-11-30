@@ -57,6 +57,21 @@ _UNREACHABLE_MLS_META: Dict[str, Any] = {
     "compartments": ["__malformed_classification__"],
     "visibility": "OPAQUE",
 }
+_VISIBILITY_STRICTNESS: Dict[str, int] = {
+    "FULL": 0,
+    "STUB": 1,
+    "OPAQUE": 2,
+}
+
+
+def _safe_level_index(raw: Any, default: int = 1) -> int:
+    """Parse an integer level_index safely, falling back to default on malformed/non-int values."""
+    if isinstance(raw, bool) or raw is None:
+        return default
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return default
 
 
 def _parse_strict_mls_rank(raw: Any) -> Optional[int]:
@@ -74,7 +89,19 @@ def _parse_strict_mls_comps(raw: Any) -> Optional[List[str]]:
         return []
     if isinstance(raw, (str, bytes)) or not isinstance(raw, (list, tuple, set, frozenset)):
         return None
-    return sorted({str(c).strip() for c in raw if str(c).strip()})
+    return sorted({str(c).strip().lower() for c in raw if str(c).strip()})
+
+
+def _merge_strictest_visibility(current: Optional[str], candidate_raw: Any) -> tuple[bool, Optional[str]]:
+    """Combine visibility values monotonically (OPAQUE > STUB > FULL); return (False, None) on malformed value."""
+    if candidate_raw is None or str(candidate_raw).strip() == "":
+        return True, current
+    cand = str(candidate_raw).strip().upper()
+    if cand not in _VISIBILITY_STRICTNESS:
+        return False, None
+    if current is None or _VISIBILITY_STRICTNESS[cand] > _VISIBILITY_STRICTNESS[current]:
+        return True, cand
+    return True, current
 
 
 def _extract_node_mls(source: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -93,9 +120,9 @@ def _extract_node_mls(source: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     max_rank = 0
     comps_set: set[str] = set()
     scope = ""
-    raw_vis = ""
+    strictest_vis: Optional[str] = None
 
-    # Inspect all container carriers and monotonically join rank/compartments so no duplicate downgrades classification.
+    # Inspect all container carriers and monotonically join rank, compartments, and strictest visibility.
     for key in carrier_keys:
         if key not in source or source.get(key) is None:
             continue
@@ -114,10 +141,12 @@ def _extract_node_mls(source: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if parsed_comps is None:
             return dict(_UNREACHABLE_MLS_META)
         comps_set.update(parsed_comps)
-        if not scope and carrier.get("scope"):
-            scope = str(carrier.get("scope") or "").strip().lower()
-        if not raw_vis and carrier.get("visibility"):
-            raw_vis = str(carrier.get("visibility") or "").strip().upper()
+        cand_scope = str(carrier.get("scope") or "").strip().lower()
+        if cand_scope == "project" or (not scope and cand_scope):
+            scope = cand_scope
+        vis_ok, strictest_vis = _merge_strictest_visibility(strictest_vis, carrier.get("visibility"))
+        if not vis_ok:
+            return dict(_UNREACHABLE_MLS_META)
 
     if "classification_rank" in source and source.get("classification_rank") is not None:
         top_rank = _parse_strict_mls_rank(source.get("classification_rank"))
@@ -129,13 +158,15 @@ def _extract_node_mls(source: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if top_comps is None:
             return dict(_UNREACHABLE_MLS_META)
         comps_set.update(top_comps)
-    if not scope and source.get("scope"):
-        scope = str(source.get("scope") or "").strip().lower()
-    if not raw_vis and source.get("visibility"):
-        raw_vis = str(source.get("visibility") or "").strip().upper()
+    top_scope = str(source.get("scope") or "").strip().lower()
+    if top_scope == "project" or (not scope and top_scope):
+        scope = top_scope
+    vis_ok, strictest_vis = _merge_strictest_visibility(strictest_vis, source.get("visibility"))
+    if not vis_ok:
+        return dict(_UNREACHABLE_MLS_META)
 
-    if raw_vis in ("OPAQUE", "STUB", "FULL"):
-        vis = raw_vis
+    if strictest_vis in _VISIBILITY_STRICTNESS:
+        vis = strictest_vis
     elif (scope == "project" and max_rank > 0) or max_rank >= 30:
         vis = "OPAQUE"
     else:
@@ -158,7 +189,7 @@ def filter_spatial_catalog_by_clearance(
 ) -> Dict[str, Any]:
     """Filter or scrub SpatialGraphContract nodes according to viewer `(rank, compartments)` dominance."""
     filtered = deepcopy(catalog) if isinstance(catalog, dict) else {}
-    comp_set = frozenset(str(c).strip() for c in (viewer_compartments or []) if str(c).strip())
+    comp_set = frozenset(str(c).strip().lower() for c in (viewer_compartments or []) if str(c).strip())
     v_rank = int(viewer_rank)
 
     raw_nodes = filtered.get("nodes") if isinstance(filtered.get("nodes"), list) else []
@@ -193,21 +224,22 @@ def filter_spatial_catalog_by_clearance(
         return filtered
 
     kept_nodes = []
-    stripped_opaque_count = 0
+    id_remap: Dict[str, str] = {}
     redacted_stub_count = 0
 
     for node in raw_nodes:
         if not isinstance(node, dict) or not node.get("id"):
             continue
         nid = str(node["id"])
-        is_root = nid in ("root-company", "cluster-home") or int(node.get("level_index", 1) or 0) == 0
+        level_idx = _safe_level_index(node.get("level_index"), default=1)
+        is_root = nid in ("root-company", "cluster-home") or level_idx == 0
         mls = _extract_node_mls(node)
         if mls is None:
             kept_nodes.append(deepcopy(node))
             continue
 
         node_rank = int(mls.get("classification_rank", 0))
-        node_comps = frozenset(str(c).strip() for c in (mls.get("compartments") or []) if str(c).strip())
+        node_comps = frozenset(str(c).strip().lower() for c in (mls.get("compartments") or []) if str(c).strip())
         # Root nodes bypass MLS only when unclassified (rank 0 and zero compartments); explicit high-rank roots never bypass.
         if is_root and node_rank == 0 and not node_comps:
             kept_nodes.append(deepcopy(node))
@@ -224,18 +256,20 @@ def filter_spatial_catalog_by_clearance(
             vis = "OPAQUE"
 
         if vis == "OPAQUE":
-            stripped_opaque_count += 1
             continue
 
         redacted_msg = f"[REDACTED Rank {node_rank} - Request Lease]"
+        # Replace raw node ID with an opaque pseudonymous digest so STUBs never leak sensitive entity names.
+        stub_id = f"redacted-stub-{hashlib.sha256(nid.encode('utf-8')).hexdigest()[:12]}"
+        id_remap[nid] = stub_id
         # Build a clean structural stub excluding searchable steps/workloads/specs fields.
         stub_node: Dict[str, Any] = {
-            "id": nid,
+            "id": stub_id,
             "label": redacted_msg,
             "kind": str(node.get("kind") or "operational_process"),
             "domain": str(node.get("domain") or "processes_workflows"),
             "section": str(node.get("section") or "section_2_processes"),
-            "level_index": int(node.get("level_index", 2) or 2),
+            "level_index": _safe_level_index(node.get("level_index"), default=2),
             "summary": redacted_msg,
             "primary_url": "http://127.0.0.1:8089/request-lease",
             "drilldown_children": [],
@@ -252,29 +286,39 @@ def filter_spatial_catalog_by_clearance(
     surviving_ids = {str(n["id"]) for n in kept_nodes}
     for node in kept_nodes:
         nid = str(node["id"])
-        # Filter children against surviving node IDs so OPAQUE removals leave zero dangling refs.
-        children = [
-            str(cid) for cid in (node.get("drilldown_children") or [])
-            if isinstance(cid, str) and cid and cid != nid and cid in surviving_ids
-        ]
+        # Remap STUB child IDs and drop OPAQUE children so surviving refs remain valid without leaking raw IDs.
+        children: List[str] = []
+        for raw_cid in (node.get("drilldown_children") or []):
+            if not isinstance(raw_cid, str) or not raw_cid:
+                continue
+            mapped_cid = id_remap.get(raw_cid, raw_cid)
+            if mapped_cid != nid and mapped_cid in surviving_ids:
+                children.append(mapped_cid)
         node["drilldown_children"] = list(dict.fromkeys(children))
 
-    surviving_edges = [
-        deepcopy(e) for e in raw_edges
-        if isinstance(e, dict)
-        and str(e.get("source")) in surviving_ids
-        and str(e.get("target")) in surviving_ids
-        and str(e.get("relation") or "").strip()
-    ]
+    surviving_edges: List[Dict[str, Any]] = []
+    for raw_edge in raw_edges:
+        if not isinstance(raw_edge, dict) or not str(raw_edge.get("relation") or "").strip():
+            continue
+        raw_src = str(raw_edge.get("source") or "")
+        raw_dst = str(raw_edge.get("target") or "")
+        mapped_src = id_remap.get(raw_src, raw_src)
+        mapped_dst = id_remap.get(raw_dst, raw_dst)
+        if mapped_src in surviving_ids and mapped_dst in surviving_ids:
+            edge_copy = deepcopy(raw_edge)
+            edge_copy["source"] = mapped_src
+            edge_copy["target"] = mapped_dst
+            surviving_edges.append(edge_copy)
+
     filtered["nodes"] = kept_nodes
     filtered["edges"] = surviving_edges
     filtered["node_count"] = len(kept_nodes)
     filtered["edge_count"] = len(surviving_edges)
+    # Omit stripped_opaque_count for non-System-High viewers so OPAQUE nodes produce zero existence oracle.
     filtered["security_posture"] = {
         "system_high": False,
         "viewer_rank": v_rank,
         "viewer_compartments": sorted(comp_set),
-        "stripped_opaque_count": stripped_opaque_count,
         "redacted_stub_count": redacted_stub_count,
     }
     return filtered
@@ -578,7 +622,7 @@ def build_spatial_contract_from_ecosystem(
                 seen_ids.add(pnode_id)
                 proj_rank = int(proj.get("classification_rank", 30) if proj.get("classification_rank") is not None else 30)
                 proj_comps = sorted({
-                    str(c).strip()
+                    str(c).strip().lower()
                     for c in (proj.get("compartments") or [f"project:{pid}"])
                     if str(c).strip()
                 })

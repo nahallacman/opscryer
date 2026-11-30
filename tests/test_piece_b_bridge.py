@@ -156,7 +156,19 @@ class TestPieceBBridge(unittest.TestCase):
     def test_post_deflect_ticket_missing_content_length_returns_400(self):
         connection = http.client.HTTPConnection(*self.server.server_address, timeout=10)
         try:
+            # Non-empty POST without Content-Type: application/json is rejected with 415 (CSRF/MIME guard).
             connection.request("POST", "/api/v1/graph/deflect-ticket", body=b"{}")
+            response_415 = connection.getresponse()
+            response_415.read()
+            self.assertEqual(response_415.status, 415)
+
+            # Empty/missing Content-Length with JSON Content-Type fails closed with 400.
+            connection.request(
+                "POST",
+                "/api/v1/graph/deflect-ticket",
+                body=b"{}",
+                headers={"Content-Type": "application/json"},
+            )
             response = connection.getresponse()
             body = json.loads(response.read().decode("utf-8"))
             self.assertEqual(response.status, 400)

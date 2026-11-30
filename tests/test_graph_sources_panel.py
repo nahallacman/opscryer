@@ -371,7 +371,8 @@ class TestGraphSourcesPanel(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required to execute shipped browser JavaScript")
     def test_index_html_js_knowledge_sources_panel_toggle_and_inspector(self) -> None:
-        html = (REPO_ROOT / "index.html").read_text(encoding="utf-8")
+        with mock.patch.dict(os.environ, {"OPSCRYER_HOST_ALLOWED_ORIGINS": "https://backstage.example.org"}, clear=False):
+            html = opscryer_browser.render_standalone_browser_html()
         script = html.split("<script>", 1)[1].split("</script>", 1)[0]
 
         harness = r"""
@@ -382,7 +383,17 @@ class Element {
     this.children = [];
     this.style = {display: 'none'};
     this.textContent = '';
-    this.innerHTML = '';
+    this._innerHTML = '';
+    Object.defineProperty(this, 'innerHTML', {
+      get() { return this._innerHTML; },
+      set(val) {
+        const s = String(val ?? '');
+        if (s !== '') {
+          throw new Error('XSS sink violation: non-empty innerHTML write attempted: ' + s.slice(0, 120));
+        }
+        this._innerHTML = '';
+      },
+    });
     this.listeners = {};
     this.dataset = {};
     this.attributes = {};
@@ -460,6 +471,45 @@ let mockSourcesPayload = {
 global.fetch = async (url) => {
   const s = String(url);
   fetchCalls.push(s);
+  if (s.includes('/api/v1/nanomachine-swarm/cast')) {
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        reachable_k8s_services: 1,
+        total_configured_services: 1,
+        probe_duration_ms: 4.2,
+        services: {
+          xssSvc: {
+            service_id: 'svc-<img src=x onerror=alert(1)>',
+            reachable_over_k8s_dns: true,
+            latency_ms: 4.2,
+            browser_proxy_path: '/api/v1/swarm/c2-summary',
+            namespace_node_id: 'kb-ai-01',
+          },
+        },
+      }),
+    };
+  }
+  if (s.includes('/api/v1/workspace/config')) {
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        enabled_plugins: [],
+        integrations: {
+          nav_links: [
+            {label: 'World Map', href: '/world-map', target: '_blank'},
+            {label: 'Docs HTTPS', href: 'https://docs.example.org/ops', target: '_blank'},
+            {label: 'Bad JS', href: 'javascript:alert(1)'},
+            {label: 'Bad Data', href: 'data:text/html,<script>alert(1)</script>'},
+            {label: 'Bad VBS', href: 'vbscript:msgbox(1)'},
+            {label: 'Bad ProtoRel', href: '//evil.example.org/phish'},
+          ],
+        },
+      }),
+    };
+  }
   if (s.includes('/api/v1/brain/scopes')) {
     return {
       ok: true,
@@ -521,7 +571,7 @@ global.window = {
   location: {
     origin: 'http://localhost:8088',
     hostname: 'localhost',
-    search: '?scope=org-platform&hostOrigin=https%3A%2F%2Fbackstage.example.org',
+    search: '?scope=org-platform&hostOrigin=https%3A%2F%2Fevil-query.example.org',
   },
   open(url) { openedUrls.push(url); },
   addEventListener() {},
@@ -535,6 +585,10 @@ global.window = {
 
   const adapter = window.SpatialGraphAdapter;
   assert.equal(adapter.currentScope, 'org-platform');
+
+  // 0. Query-string ?hostOrigin MUST be ignored; server-injected origin MUST be trusted.
+  assert.equal(window.OpsCryerHostSnapshotBridge.isTrustedOrigin('https://evil-query.example.org'), false);
+  assert.equal(window.OpsCryerHostSnapshotBridge.isTrustedOrigin('https://backstage.example.org'), true);
 
   // 1. Panel visible with ONLY the 2 external toggleable sources (primary excluded)
   const panel = $('kg-sources-panel');
@@ -588,6 +642,36 @@ global.window = {
   assert.equal(
     openedUrls[openedUrls.length - 1],
     'https://backstage.example.org/docs/default/component/ai-engineering-knowledge/transformers'
+  );
+
+  // 5b. Exercise formerly vulnerable DOM XSS sinks (syncUnifiedToolDockContext, openIntegratedOpsTool) with strict innerHTML guard!
+  syncUnifiedToolDockContext('kb-ai-01');
+  const dockCtx = $('unified-tool-dock-context');
+  assert.equal(dockCtx._innerHTML, '');
+  assert.ok(dockCtx.children.length >= 2);
+  assert.ok(
+    dockCtx.children[0].children[0].textContent.includes('<img src=x onerror=alert(1)>'),
+    'Untrusted node label must be assigned strictly via textContent, never innerHTML'
+  );
+  await openIntegratedOpsTool('swarm-live');
+  const dockContent = $('unified-tool-dock-content');
+  assert.equal(dockContent._innerHTML, '');
+  assert.ok(dockContent.children.length >= 2);
+  const svcCardTitle = dockContent.children[1].children[0].children[0];
+  assert.equal(svcCardTitle._innerHTML, '');
+  assert.ok(
+    svcCardTitle.children[0].textContent.includes('<img src=x onerror=alert(1)>'),
+    'Untrusted service_id must be rendered strictly via textContent, never innerHTML'
+  );
+  // Verify openNanomachineSwarmInterface runs without ReferenceError (byId fix)
+  openNanomachineSwarmInterface();
+
+  // 5c. bootstrapWorkspaceRuntimeConfig() MUST reject javascript:, data:, vbscript:, and // protocol-relative hrefs
+  await bootstrapWorkspaceRuntimeConfig();
+  const navLinks = $('swarm-c2-links-strip').children;
+  assert.deepEqual(
+    navLinks.map(a => a.href),
+    ['/world-map', 'https://docs.example.org/ops']
   );
 
   // 6. Refresh button calls /api/v1/graph/sources?refresh=1 and preserves checked state

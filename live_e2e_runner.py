@@ -42,8 +42,8 @@ def _verify_http(record, timeout):
     routes = (
         ("/", 200, render_standalone_browser_html),
         ("/chat", 200, render_concierge_chat_html),
-        ("/api/v1/chat-concierge?q=minecraft&persona=household_user", 200,
-         lambda: ask_concierge_chat("minecraft", persona="household_user")),
+        ("/api/v1/chat-concierge?q=manifest&persona=household_user", 200,
+         lambda: ask_concierge_chat("manifest", persona="household_user")),
         ("/api/v1/two-act-status?act=1", 200, lambda: build_two_act_browser_status(1)),
         ("/api/v1/two-act-status?act=2", 200, lambda: build_two_act_browser_status(2)),
         ("/api/v1/live-cluster-health", 200, summarize_live_cluster_health),

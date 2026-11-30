@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Local Argus policy checks; no container execution or source-code access."""
 
+import os
 import re
 import unicodedata
 
@@ -52,11 +53,28 @@ _MANIFEST_QUERY = re.compile(
     r"deploy(?:ment|s|ing)?|databases?|db|sql|postgres(?:ql)?|cnpg|"
     r"pipelines?|scaffold(?:ing)?|runbooks?|articles?|playbooks?|"
     r"storage|pvc|openzfs|zfs|nfs|iscsi|sso|oidc|authentik|"
-    r"minecraft|factorio|satisfactory|palworld|romm|lag(?:ging)?|fps|gpu|apu|"
+    r"workloads?|metrics?|alerts?|incidents?|diagnostics?|telemetry|"
+    r"lag(?:ging)?|fps|tick|gpu|apu|health|"
     r"oscal|compliance|runners?|containers?|"
-    r"trivy|openbao|kyverno|network|latency|ram|vram|cpu|3080|3070|1080|ollama|models?|"
-    r"s3|seaweedfs|backup|snapshot|mfa|oauth2|saml|jwt|ldap|cve|falco|commitlint|renovate|valheim|terraria|mspt|"
+    r"trivy|openbao|kyverno|network|latency|ram|vram|cpu|ollama|inference|models?|"
+    r"s3|seaweedfs|backup|snapshot|mfa|oauth2|saml|jwt|ldap|cve|falco|commitlint|renovate|"
     r"ingress|dns|argocd|gitops|grafana|pods?|services?|clusters?)\b", re.IGNORECASE)
+_EXTRA_TERM_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,48}$")
+
+
+def _matches_configured_extra_terms(normalized: str) -> bool:
+    """Match optional OPSCRYER_AIRLOCK_EXTRA_TERMS env-configured domain allowlist words."""
+    raw = os.environ.get("OPSCRYER_AIRLOCK_EXTRA_TERMS", "").strip()
+    if not raw:
+        return False
+    terms = [
+        t for t in (item.strip().lower() for item in raw.split(","))
+        if _EXTRA_TERM_RE.fullmatch(t)
+    ]
+    if not terms:
+        return False
+    pattern = re.compile(r"\b(?:" + "|".join(re.escape(t) for t in terms) + r")\b", re.IGNORECASE)
+    return pattern.search(normalized) is not None
 
 
 def normalize_airlock_query(query: str) -> str:
@@ -82,7 +100,7 @@ def evaluate_code_search_airlock(query, catalog=None):
     if _SECRET_QUERY.search(normalized) or any(p in normalized for p in _TOKEN_MARKERS):
         result["reason"] = "secret_hunting_blocked"
         return result
-    if not _MANIFEST_QUERY.search(normalized):
+    if not _MANIFEST_QUERY.search(normalized) and not _matches_configured_extra_terms(normalized):
         return result
 
     engine = KnowledgeGraphBackendEngine(catalog)
