@@ -281,31 +281,51 @@ class OpsCryerHydrogenCastSecurityTests(unittest.TestCase):
 
             with patch.dict(os.environ, {"OPSCRYER_FRAME_ANCESTORS": "http://localhost:3001"}, clear=False):
                 hdrs = _get_headers("/healthz")
-                self.assertEqual(hdrs.get("content-security-policy"), "frame-ancestors http://localhost:3001")
+                csp = hdrs.get("content-security-policy", "")
+                self.assertIn("default-src 'self'", csp)
+                self.assertIn("object-src 'none'", csp)
+                self.assertIn("base-uri 'none'", csp)
+                self.assertIn("frame-ancestors http://localhost:3001", csp)
                 self.assertNotIn("x-frame-options", hdrs)
 
             with patch.dict(os.environ, {"OPSCRYER_FRAME_ANCESTORS": "javascript:alert(1)"}, clear=False):
                 hdrs_bad = _get_headers("/healthz")
                 self.assertEqual(hdrs_bad.get("x-frame-options"), "DENY")
-                self.assertNotIn("content-security-policy", hdrs_bad)
+                csp_bad = hdrs_bad.get("content-security-policy", "")
+                self.assertIn("default-src 'self'", csp_bad)
+                self.assertIn("object-src 'none'", csp_bad)
+                self.assertIn("base-uri 'none'", csp_bad)
+                self.assertIn("frame-ancestors 'none'", csp_bad)
+
+            # Standalone HTML response emits strict CSP with SHA-256 inline script hash (no unsafe-inline).
+            html_hdrs = _get_headers("/")
+            html_csp = html_hdrs.get("content-security-policy", "")
+            self.assertIn("default-src 'self'", html_csp)
+            self.assertIn("object-src 'none'", html_csp)
+            self.assertIn("base-uri 'none'", html_csp)
+            self.assertIn("'sha256-", html_csp)
+            script_src_part = [p.strip() for p in html_csp.split(";") if p.strip().startswith("script-src")][0]
+            self.assertNotIn("'unsafe-inline'", script_src_part)
 
             # 3. POST /api/v1/cast/hydrogen passes live catalog so existing catalog nodes resolve.
             cat_body = json.dumps({"target": "team-demo-platform"}).encode("utf-8")
-            conn = http.client.HTTPConnection(*server.server_address, timeout=5)
-            try:
-                conn.request(
-                    "POST",
-                    "/api/v1/cast/hydrogen",
-                    body=cat_body,
-                    headers={"Content-Type": "application/json", "Content-Length": str(len(cat_body))},
-                )
-                resp = conn.getresponse()
-                raw = resp.read()
-                self.assertEqual(resp.status, 200)
-                parsed = json.loads(raw.decode("utf-8"))
-                self.assertTrue(parsed["catalog_context"]["matched"])
-            finally:
-                conn.close()
+            with TemporaryDirectory() as isolated_bundle:
+                with patch.dict(os.environ, {"MESHWORKS_PREDUMP_DIR": isolated_bundle}, clear=False):
+                    conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+                    try:
+                        conn.request(
+                            "POST",
+                            "/api/v1/cast/hydrogen",
+                            body=cat_body,
+                            headers={"Content-Type": "application/json", "Content-Length": str(len(cat_body))},
+                        )
+                        resp = conn.getresponse()
+                        raw = resp.read()
+                        self.assertEqual(resp.status, 200)
+                        parsed = json.loads(raw.decode("utf-8"))
+                        self.assertTrue(parsed["catalog_context"]["matched"])
+                    finally:
+                        conn.close()
         finally:
             server.shutdown()
             server.server_close()
@@ -467,6 +487,159 @@ class OpsCryerHydrogenCastSecurityTests(unittest.TestCase):
         self.assertIn("export function resolveSafeOpscryerUrl(", tsx_text)
         self.assertNotIn("sx={{", tsx_text)
         self.assertTrue(test_tsx_path.is_file())
+
+    def test_wave_a_post_csrf_host_parser_scrubber_ssrf_and_cache_headers(self) -> None:
+        # P1-1: Strict Host parser rejects credentials, path, query, fragment, trailing dot, bad port.
+        for bad_host in (
+            "localhost/evil",
+            "localhost?x=1",
+            "localhost#frag",
+            "user@localhost:8088",
+            "localhost.:8088",
+            "localhost:99999",
+            "localhost:abc",
+        ):
+            with self.subTest(bad_host=bad_host):
+                self.assertFalse(browser._is_permitted_gateway_host(bad_host))
+
+        # P1-2: _scrub_live_payload_safe MUST fail closed on sanitizer failure (never return raw value).
+        with patch("tactical_security_deck._scrub_opsec", side_effect=RuntimeError("boom")):
+            scrubbed = browser._scrub_live_payload_safe({"secret": "raw-internal-value"})
+        self.assertEqual(scrubbed, {"redacted": True, "error": "sanitizer_unavailable"})
+        self.assertNotIn("raw-internal-value", json.dumps(scrubbed))
+
+        # Phase 1: Default connected tools probe has ZERO hardcoded in-cluster endpoints.
+        with patch.dict(
+            os.environ,
+            {"OPSCRYER_SWARM_ENDPOINTS_JSON": "", "OPSCRYER_SWARM_API_URL": ""},
+            clear=False,
+        ):
+            snap = browser.probe_real_connected_tools()
+        self.assertEqual(snap["total_configured_services"], 0)
+        self.assertEqual(snap["services"], {})
+        self.assertEqual(snap["status"], "STANDALONE_NO_ENDPOINTS")
+
+        # P1-7: IPv4-mapped IPv6, AWS IPv6 IMDS, and trailing-dot metadata hosts blocked on BOTH cast & poller.
+        ssrf_urls = (
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://metadata.google.internal./computeMetadata/v1/",
+            "http://169.254.169.254./latest/meta-data/",
+            "http://localhost:9090/\r\nX-Injected: 1",
+        )
+        for bad_url in ssrf_urls:
+            with self.subTest(ssrf_url=bad_url):
+                with self.assertRaises(ValueError):
+                    hydrogen_cast._validate_public_cast_endpoint_url(bad_url)
+                with self.assertRaises(ValueError):
+                    live_metrics_poller._validate_prometheus_url(bad_url)
+
+        # P1-1 & P2-1: Live HTTP POST hardening + Cache-Control/Vary + /world-map delegated header forwarding.
+        import http.server
+
+        recorded_worldmap_headers: list[dict[str, str | None]] = []
+
+        class _BrainWorldMapHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                recorded_worldmap_headers.append(
+                    {
+                        "authorization": self.headers.get("Authorization"),
+                        "delegated": self.headers.get("X-Brain-Delegated-Tokens"),
+                    }
+                )
+                body = json.dumps(
+                    {
+                        "schema_version": "1.0-separable-spatial-graph-contract",
+                        "root_node_id": "root-company",
+                        "nodes": [
+                            {
+                                "id": "root-company",
+                                "label": "Root",
+                                "kind": "company_root",
+                                "domain": "company_org",
+                                "summary": "ok",
+                                "drilldown_children": [],
+                            }
+                        ],
+                        "edges": [],
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        brain_srv = http.server.HTTPServer(("127.0.0.1", 0), _BrainWorldMapHandler)
+        brain_thread = threading.Thread(target=brain_srv.serve_forever, daemon=True)
+        brain_thread.start()
+        brain_url = f"http://127.0.0.1:{brain_srv.server_address[1]}"
+
+        server = browser._ReusableTCPServer(("127.0.0.1", 0), browser._build_frontend_handler())
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            def _req(method: str, path: str, body: bytes | None = None, headers: dict[str, str] | None = None):
+                conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+                try:
+                    conn.request(method, path, body=body, headers=headers or {})
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    return resp.status, {k.lower(): v for k, v in resp.getheaders()}, raw
+                finally:
+                    conn.close()
+
+            payload = b'{"action_type":"restart_node","target":"node-1"}'
+            # same-site POST MUST be blocked (only same-origin or none allowed)
+            st_ss, _, _ = _req(
+                "POST",
+                "/api/v1/actions/dry-run",
+                body=payload,
+                headers={"Sec-Fetch-Site": "same-site", "Content-Type": "application/json"},
+            )
+            self.assertEqual(st_ss, 403)
+
+            # Exact Origin == Host mismatch (different port on same host) MUST be blocked
+            st_port, _, _ = _req(
+                "POST",
+                "/api/v1/actions/dry-run",
+                body=payload,
+                headers={"Origin": "http://127.0.0.1:1", "Content-Type": "application/json"},
+            )
+            self.assertEqual(st_port, 403)
+
+            # Non-empty POST missing Content-Type MUST return 415
+            st_no_ct, _, _ = _req("POST", "/api/v1/actions/dry-run", body=payload, headers={})
+            self.assertEqual(st_no_ct, 415)
+
+            # JSON responses MUST emit Cache-Control: no-store and Vary: Authorization, X-Brain-Delegated-Tokens
+            st_json, json_hdrs, _ = _req("GET", "/api/v1/graph/catalog")
+            self.assertEqual(st_json, 200)
+            self.assertEqual(json_hdrs.get("cache-control"), "no-store")
+            self.assertEqual(json_hdrs.get("vary"), "Authorization, X-Brain-Delegated-Tokens")
+
+            # /world-map forwards delegated auth headers to Brain upstream without letting clients spoof service Bearer auth
+            with patch.dict(os.environ, {"OPSCRYER_BRAIN_API_URL": brain_url}, clear=False):
+                st_wm, _, _ = _req(
+                    "GET",
+                    "/world-map",
+                    headers={
+                        "X-Brain-Delegated-Tokens": '{"gitlab":"wm-tok"}',
+                    },
+                )
+            self.assertEqual(st_wm, 200)
+            self.assertTrue(recorded_worldmap_headers)
+            self.assertEqual(recorded_worldmap_headers[-1]["delegated"], '{"gitlab":"wm-tok"}')
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+            brain_srv.shutdown()
+            brain_srv.server_close()
+            brain_thread.join(timeout=5)
 
 
 if __name__ == "__main__":

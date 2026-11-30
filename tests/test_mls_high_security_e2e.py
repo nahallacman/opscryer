@@ -174,11 +174,15 @@ class TestOpsCryerMLSHighSecurityE2E(unittest.TestCase):
             self.assertNotIn("canary-mls-label-carrier", serialized)
             self.assertNotIn("canary-spoofed-root", serialized)
             self.assertNotIn("canary-malformed-carrier", serialized)
-            # STUB node survives only as a clean redacted placeholder with zero canary text or steps.
-            stub = next(n for n in filtered["nodes"] if n["id"] == "canary-stub-node")
+            # STUB node survives only as a pseudonymous redacted placeholder with zero canary text, raw ID, or steps.
+            self.assertNotIn("canary-stub-node", serialized)
+            stubs = [n for n in filtered["nodes"] if n.get("redacted") is True]
+            self.assertEqual(len(stubs), 1)
+            stub = stubs[0]
+            self.assertTrue(stub["id"].startswith("redacted-stub-"))
             self.assertEqual(stub["label"], "[REDACTED Rank 40 - Request Lease]")
             self.assertNotIn("steps", stub)
-            self.assertEqual(filtered["security_posture"]["stripped_opaque_count"], 5)
+            self.assertNotIn("stripped_opaque_count", filtered["security_posture"])
             self.assertEqual(filtered["security_posture"]["redacted_stub_count"], 1)
 
         # Authorized viewer (rank 40 + exact compartment) sees valid rank=40 nodes, while malformed STILL fails closed!
@@ -201,6 +205,7 @@ class TestOpsCryerMLSHighSecurityE2E(unittest.TestCase):
                 "OPSCRYER_BRAIN_API_URL": "",
                 "OPSCRYER_VIEWER_RANK": "0",
                 "OPSCRYER_VIEWER_COMPARTMENTS": "",
+                "MESHWORKS_PREDUMP_DIR": str(Path(tmp) / "empty_bundle"),
             }
             with patch.dict(os.environ, env_patch, clear=False):
                 from http.server import ThreadingHTTPServer
@@ -224,7 +229,9 @@ class TestOpsCryerMLSHighSecurityE2E(unittest.TestCase):
                     self.assertIn("svc-public-web", ids)
                     root_node = next(n for n in doc["nodes"] if n["id"] == "root-company")
                     self.assertNotIn("canary-mls-carrier", root_node["drilldown_children"])
-                    self.assertEqual(doc["security_posture"]["stripped_opaque_count"], 5)
+                    self.assertNotIn("canary-stub-node", raw)
+                    self.assertNotIn("stripped_opaque_count", doc["security_posture"])
+                    self.assertEqual(doc["security_posture"]["redacted_stub_count"], 1)
                 finally:
                     server.shutdown()
                     server.server_close()
@@ -244,12 +251,188 @@ class TestOpsCryerMLSHighSecurityE2E(unittest.TestCase):
             "id: 3\nevent: security\n"
             f'data: {{"seq_id": 3, "topic": "security", "data": {{"mls": "corrupt", "secret": "{CANARY_TOKEN}"}}}}\n\n'
         )
+        # Multi-line SSE data: split across lines AND unparseable JSON must BOTH fail closed!
+        multiline_high_chunk = (
+            "id: 4\nevent: security\n"
+            'data: {"seq_id": 4, "topic": "security",\n'
+            f'data: "payload": {{"node": {{"id": "x", "secret": "{CANARY_TOKEN}", '
+            f'"classification": {{"rank": 40, "compartments": ["{CANARY_COMPARTMENT}"]}}}}}}}}\n\n'
+        )
+        broken_json_chunk = f"id: 5\nevent: security\ndata: {{unparseable {CANARY_TOKEN}\n\n"
 
         self.assertTrue(opscryer_browser._is_sse_chunk_permitted_by_mls(public_chunk, 0, []))
         self.assertFalse(opscryer_browser._is_sse_chunk_permitted_by_mls(high_chunk, 0, []))
         self.assertFalse(opscryer_browser._is_sse_chunk_permitted_by_mls(high_chunk, 60, ["sec:other"]))
         self.assertTrue(opscryer_browser._is_sse_chunk_permitted_by_mls(high_chunk, 40, [CANARY_COMPARTMENT]))
         self.assertFalse(opscryer_browser._is_sse_chunk_permitted_by_mls(malformed_chunk, 100, [CANARY_COMPARTMENT]))
+        self.assertFalse(opscryer_browser._is_sse_chunk_permitted_by_mls(multiline_high_chunk, 0, []))
+        self.assertTrue(opscryer_browser._is_sse_chunk_permitted_by_mls(multiline_high_chunk, 40, [CANARY_COMPARTMENT]))
+        self.assertFalse(opscryer_browser._is_sse_chunk_permitted_by_mls(broken_json_chunk, 100, [CANARY_COMPARTMENT]))
+
+    def test_04_gateway_enforces_mls_across_all_catalog_engine_and_proxy_routes(self) -> None:
+        import http.client
+        import http.server
+        from http.server import ThreadingHTTPServer
+
+        canary_catalog = self._build_canary_catalog()
+
+        # Fail-closed malformed catalog check on _filter_gateway_catalog_by_mls
+        malformed_res = opscryer_browser._filter_gateway_catalog_by_mls(
+            {"nodes": "not-a-list", "secret": CANARY_TOKEN}
+        )
+        self.assertEqual(malformed_res["nodes"], [])
+        self.assertNotIn(CANARY_TOKEN, json.dumps(malformed_res))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            graph_path = Path(tmp) / "high_side_catalog.json"
+            _write_lf(graph_path, json.dumps(canary_catalog, indent=2))
+
+            env_patch = {
+                opscryer_browser.EXTERNAL_GRAPH_FILE_ENV: str(graph_path),
+                "OPSCRYER_BRAIN_API_URL": "",
+                "OPSCRYER_VIEWER_RANK": "0",
+                "OPSCRYER_VIEWER_COMPARTMENTS": "",
+                "MESHWORKS_PREDUMP_DIR": str(Path(tmp) / "empty_bundle"),
+            }
+            with patch.dict(os.environ, env_patch, clear=False):
+                server = ThreadingHTTPServer(("127.0.0.1", 0), opscryer_browser._build_frontend_handler(""))
+                host, port = server.server_address
+                t = threading.Thread(target=server.serve_forever, daemon=True)
+                t.start()
+                try:
+                    def _req(method: str, path: str, body: bytes | None = None) -> tuple[int, str]:
+                        conn = http.client.HTTPConnection(host, port, timeout=5)
+                        try:
+                            hdrs = {"Content-Type": "application/json"} if body is not None else {}
+                            conn.request(method, path, body=body, headers=hdrs)
+                            resp = conn.getresponse()
+                            return resp.status, resp.read().decode("utf-8", errors="replace")
+                        finally:
+                            conn.close()
+
+                    get_routes = (
+                        "/world-map",
+                        "/api/v1/datasets/tree",
+                        "/api/v1/graph/levels",
+                        "/api/v1/world-map/layout",
+                        "/api/v1/world-map-2d/layout",
+                        "/api/v1/live-cluster-ask?q=manifest+canary",
+                        "/api/v1/contract",
+                        "/api/v1/graph/drilldown?node_id=canary-mls-carrier",
+                        "/api/v1/graph/shortest-path?source_id=root-company&target_id=canary-mls-carrier",
+                        "/api/v1/graph/jev-tree",
+                        "/api/v1/graph/search?q=canary",
+                        "/api/v1/graph/delta",
+                        "/api/v1/security/incidents",
+                    )
+                    for route in get_routes:
+                        with self.subTest(route=route):
+                            status, text = _req("GET", route)
+                            self.assertIn(status, (200, 404))
+                            self.assertNotIn(CANARY_TOKEN, text)
+                            self.assertNotIn("canary-stub-node", text)
+                            if "shortest-path" in route:
+                                sp = json.loads(text)
+                                self.assertFalse(sp["path_found"])
+                                self.assertEqual(sp["path_ids"], [])
+                            else:
+                                self.assertNotIn("canary-mls-carrier", text)
+
+                    post_routes = (
+                        ("/api/v1/graph/deflect-ticket", b'{"ticket_title":"canary high-side"}'),
+                        ("/api/v1/actions/dry-run", b'{"action_type":"restart_node","target":"canary-mls-carrier"}'),
+                        ("/api/v1/cast/hydrogen", b'{"target":"canary-mls-carrier"}'),
+                    )
+                    for route, payload in post_routes:
+                        with self.subTest(route=route):
+                            status, text = _req("POST", route, body=payload)
+                            self.assertNotIn(CANARY_TOKEN, text)
+                            self.assertNotIn("canary-stub-node", text)
+                            if route == "/api/v1/actions/dry-run":
+                                # Stripped classified target MUST fail closed (not resolve against hidden node).
+                                self.assertIn(status, (400, 404))
+                            elif route == "/api/v1/cast/hydrogen":
+                                self.assertEqual(status, 200)
+                                self.assertFalse(json.loads(text)["catalog_context"]["matched"])
+                            else:
+                                self.assertEqual(status, 200)
+                                self.assertNotIn("canary-mls-carrier", text)
+
+                    # Verify chunked multi-line SSE reassembly suppresses split high-side event while streaming public event.
+                    def _chunked_sse(**kwargs):
+                        yield "id: 10\nevent: security\ndata: {\"seq_id\": 10,\n"
+                        yield (
+                            f'data: "node": {{"id": "canary-mls-carrier", "secret": "{CANARY_TOKEN}", '
+                            f'"classification": {{"rank": 40, "compartments": ["{CANARY_COMPARTMENT}"]}}}}}}\n\n'
+                        )
+                        yield 'id: 11\nevent: graph\ndata: {"seq_id": 11, "node_id": "svc-public-web"}\n\n'
+
+                    with patch("event_stream.stream_events_generator", side_effect=_chunked_sse):
+                        status_sse, text_sse = _req("GET", "/api/v1/events/stream?max_events=2")
+                    self.assertEqual(status_sse, 200)
+                    self.assertNotIn(CANARY_TOKEN, text_sse)
+                    self.assertNotIn("canary-mls-carrier", text_sse)
+                    self.assertIn("svc-public-web", text_sse)
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    t.join(timeout=2)
+
+        # Also verify Brain HTTP JSON proxy centrally filters /api/v1/live-cluster-ask & /api/v1/graph/catalog!
+        class _ClassifiedBrainHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                if self.path.startswith("/api/v1/ask"):
+                    payload = {
+                        "answer": "ok",
+                        "matches": [
+                            {"id": "svc-public-web", "label": "Public Web"},
+                            {
+                                "id": "canary-mls-carrier",
+                                "label": f"Secret {CANARY_TOKEN}",
+                                "classification": {"rank": 40, "compartments": [CANARY_COMPARTMENT]},
+                            },
+                        ],
+                    }
+                else:
+                    payload = canary_catalog
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        brain_srv = http.server.HTTPServer(("127.0.0.1", 0), _ClassifiedBrainHandler)
+        brain_t = threading.Thread(target=brain_srv.serve_forever, daemon=True)
+        brain_t.start()
+        brain_url = f"http://127.0.0.1:{brain_srv.server_address[1]}"
+        try:
+            with patch.dict(
+                os.environ,
+                {"OPSCRYER_BRAIN_API_URL": brain_url, "OPSCRYER_VIEWER_RANK": "0", "OPSCRYER_VIEWER_COMPARTMENTS": ""},
+                clear=False,
+            ):
+                gw = ThreadingHTTPServer(("127.0.0.1", 0), opscryer_browser._build_frontend_handler(""))
+                gw_t = threading.Thread(target=gw.serve_forever, daemon=True)
+                gw_t.start()
+                try:
+                    for proxy_path in ("/api/v1/graph/catalog", "/api/v1/live-cluster-ask?q=manifest+service"):
+                        with urlopen(f"http://127.0.0.1:{gw.server_address[1]}{proxy_path}", timeout=5) as resp:
+                            body_text = resp.read().decode("utf-8")
+                        self.assertNotIn(CANARY_TOKEN, body_text)
+                        self.assertNotIn("canary-mls-carrier", body_text)
+                        self.assertIn("svc-public-web", body_text)
+                finally:
+                    gw.shutdown()
+                    gw.server_close()
+                    gw_t.join(timeout=2)
+        finally:
+            brain_srv.shutdown()
+            brain_srv.server_close()
+            brain_t.join(timeout=2)
 
 
 if __name__ == "__main__":

@@ -207,13 +207,38 @@ class TestSixGateAudit(unittest.TestCase):
         self.assertTrue(self.audit()["passed"])
 
     def test_opsec_token_families_and_mac_formats(self):
-        for prefix in (b"gh" + b"o_", b"gh" + b"p_", b"gl" + b"pat-", b"s" + b"k-"):
+        for prefix in (b"gh" + b"o_", b"gh" + b"p_", b"github_" + b"pat_", b"gl" + b"pat-", b"s" + b"k-"):
             for delimiter in (b"", b" ", b"=", b"\"", b"\x00", b"-"):
                 self.assertEqual(gates._opsec_count(delimiter + prefix + b"synthetic"), 1)
         for separator in (b":", b"-"):
             self.assertEqual(gates._opsec_count(separator.join(
                 [b"AA", b"BB", b"CC", b"DD", b"EE", b"FF"])), 1)
         self.assertEqual(gates._opsec_count(b".".join([b"AABB", b"CCDD", b"EEFF"])), 1)
+        # Wave A OPSEC hardening: catch private homelab domains, AWS access keys, and PEM private keys.
+        self.assertEqual(gates._opsec_count(b"https://svc." + b"home." + b"arpa/api"), 1)
+        self.assertEqual(gates._opsec_count(b"https://demo." + b"duckdns." + b"org"), 1)
+        self.assertEqual(gates._opsec_count(b"key=" + b"AK" + b"IA0123456789ABCDEF"), 1)
+        self.assertEqual(gates._opsec_count(b"-----" + b"BEGIN RSA " + b"PRIVATE " + b"KEY-----"), 1)
+        self.assertEqual(gates._opsec_count(b"-----" + b"BEGIN " + b"PRIVATE " + b"KEY-----"), 1)
+        # golden_path_gates.py itself must NEVER self-match its own OPSEC scanner.
+        self.assertEqual(gates._opsec_count((ROOT / "golden_path_gates.py").read_bytes()), 0)
+
+    def test_opsec_gitlab_ci_allowlist_scopes_only_ci_registry_hosts(self):
+        ci_ok = (
+            b"include:\n"
+            b"  - component: gitlab." + b"home." + b"arpa/devops/components/x@main\n"
+            b"    inputs:\n"
+            b"      image: harbor." + b"home." + b"arpa/library/app\n"
+        )
+        self.write(".gitlab-ci.yml", ci_ok)
+        self.assertTrue(self.audit()["passed"])
+        # Non-allowlisted private hosts inside .gitlab-ci.yml MUST still fail OPSEC.
+        self.write(".gitlab-ci.yml", ci_ok + b"  - vault." + b"home." + b"arpa\n")
+        self.assert_failed_gate("opsec")
+        # Regular files referencing gitlab/harbor private domain MUST fail OPSEC.
+        (self.root / ".gitlab-ci.yml").unlink()
+        self.write("notes.txt", b"gitlab." + b"home." + b"arpa\n")
+        self.assert_failed_gate("opsec")
 
     def test_opsec_allows_risk_register_identifiers(self):
         self.write("page.html", b'<table id="platform-risk-register"></table>')

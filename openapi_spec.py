@@ -186,6 +186,13 @@ def build_openapi_v3_spec() -> dict:
         parameters = []
         for name in names:
             schema, description = _PARAMETERS[name]
+            if route == "world-map-2d/layout" and name == "mode":
+                schema = {
+                    "type": "string",
+                    "enum": ["domain_grid", "layer_bands", "radial_ring"],
+                    "default": "domain_grid",
+                }
+                description = "Standalone 2D orthographic World Map layout mode."
             is_required = (
                 (name == "q" and route in {"live-cluster-ask", "chat-concierge", "graph/search"})
                 or (name == "node_id" and route == "graph/drilldown")

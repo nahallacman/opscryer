@@ -141,6 +141,19 @@ class CodeSearchAirlockTests(unittest.TestCase):
                 self.assertEqual(result["status_code"], 200)
                 self.assertFalse(result["airlock_blocked"])
 
+    def test_private_gaming_and_gpu_model_terms_not_hardcoded_and_env_extensible(self):
+        import os
+
+        for term in ("palworld", "valheim", "terraria", "romm", "3080"):
+            with self.subTest(term=term):
+                result = evaluate_code_search_airlock(term)
+                self.assertEqual(result["status_code"], 403)
+                self.assertTrue(result["airlock_blocked"])
+        with patch.dict(os.environ, {"OPSCRYER_AIRLOCK_EXTRA_TERMS": "custom-workload,edge-sensor"}, clear=False):
+            allowed = evaluate_code_search_airlock("inspect custom-workload")
+            self.assertEqual(allowed["status_code"], 200)
+            self.assertFalse(allowed["airlock_blocked"])
+
 
 if __name__ == "__main__":
     unittest.main()

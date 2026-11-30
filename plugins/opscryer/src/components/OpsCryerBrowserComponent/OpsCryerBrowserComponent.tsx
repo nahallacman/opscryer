@@ -12,10 +12,17 @@ import {
 import OpenInNewIcon from '@material-ui/icons/OpenInNew';
 import { ContentHeader, InfoCard } from '@backstage/core-components';
 import {
+  ApiRef,
+  OAuthApi,
   useApi,
   useApiHolder,
+  bitbucketAuthApiRef,
   configApiRef,
+  githubAuthApiRef,
   gitlabAuthApiRef,
+  googleAuthApiRef,
+  microsoftAuthApiRef,
+  oktaAuthApiRef,
 } from '@backstage/core-plugin-api';
 import {
   DEFAULT_OAUTH_PROVIDER,
@@ -31,6 +38,9 @@ import {
 } from './delegatedAuthBridge';
 
 export {
+  OPSCRYER_DELEGATED_TOKEN_ACK_EVENT,
+  OPSCRYER_LEGACY_READY_EVENT,
+  OPSCRYER_READY_EVENT,
   buildClearDelegatedTokenMessage,
   buildDelegatedTokenMessage,
   parseOpscryerIframeEvent,
@@ -40,6 +50,24 @@ export {
   resolveOpscryerTargetOrigin,
   sanitizeProviderSlug,
 } from './delegatedAuthBridge';
+
+const OAUTH_PROVIDER_API_REFS: Record<string, ApiRef<OAuthApi>> = {
+  gitlab: gitlabAuthApiRef,
+  github: githubAuthApiRef,
+  google: googleAuthApiRef,
+  microsoft: microsoftAuthApiRef,
+  okta: oktaAuthApiRef,
+  bitbucket: bitbucketAuthApiRef,
+};
+
+export function resolveOAuthApiRef(
+  provider: string | undefined,
+): ApiRef<OAuthApi> | undefined {
+  const clean = String(provider ?? '')
+    .trim()
+    .toLowerCase();
+  return OAUTH_PROVIDER_API_REFS[clean];
+}
 
 export function resolveSafeOpscryerUrl(rawUrl: string | undefined): string {
   const candidate = (rawUrl ?? '').trim();
@@ -97,13 +125,14 @@ export const OpsCryerBrowserComponent = () => {
       ? configured
       : [...DEFAULT_OAUTH_SCOPES];
   }, [primaryCfg]);
-  const oauthApi = apiHolder.get(gitlabAuthApiRef) as
-    | OAuthTokenApiLike
-    | undefined;
+  const oauthApiRef = resolveOAuthApiRef(oauthProvider);
+  const oauthApi = oauthApiRef
+    ? (apiHolder.get(oauthApiRef) as OAuthTokenApiLike | undefined)
+    : undefined;
 
   const embedUrl = buildEmbeddedOpscryerUrl(opscryerUrl, 'iframe');
   const [authStatus, setAuthStatus] = useState<
-    'idle' | 'connected' | 'auth_required' | 'unavailable'
+    'idle' | 'pending_ack' | 'connected' | 'auth_required' | 'unavailable'
   >(oauthApi ? 'idle' : 'unavailable');
   const [requiredProviders, setRequiredProviders] = useState<string[]>([]);
 
@@ -129,8 +158,7 @@ export const OpsCryerBrowserComponent = () => {
         token,
       );
       if (posted) {
-        setAuthStatus('connected');
-        setRequiredProviders([]);
+        setAuthStatus('pending_ack');
       }
       return posted;
     },
@@ -148,12 +176,25 @@ export const OpsCryerBrowserComponent = () => {
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      const parsed = parseOpscryerIframeEvent(event, targetOrigin);
+      const parsed = parseOpscryerIframeEvent(
+        event,
+        targetOrigin,
+        iframeRef.current?.contentWindow,
+      );
       if (!parsed) {
         return;
       }
       if (parsed.kind === 'ready') {
         void syncDelegatedToken(false);
+      } else if (parsed.kind === 'delegatedTokenAck') {
+        if (parsed.provider === oauthProvider) {
+          if (parsed.accepted) {
+            setAuthStatus('connected');
+            setRequiredProviders([]);
+          } else {
+            setAuthStatus('auth_required');
+          }
+        }
       } else if (parsed.kind === 'authRequired') {
         setRequiredProviders(parsed.providers);
         setAuthStatus('auth_required');
@@ -161,11 +202,13 @@ export const OpsCryerBrowserComponent = () => {
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [syncDelegatedToken, targetOrigin]);
+  }, [oauthProvider, syncDelegatedToken, targetOrigin]);
 
   const statusChipLabel =
     authStatus === 'connected'
       ? `OAuth2 PKCE delegated (${oauthProvider})`
+      : authStatus === 'pending_ack'
+      ? `Awaiting iframe OAuth ack (${oauthProvider})`
       : authStatus === 'auth_required'
       ? `Sign-in required (${requiredProviders.join(', ') || oauthProvider})`
       : authStatus === 'unavailable'

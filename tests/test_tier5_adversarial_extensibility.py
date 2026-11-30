@@ -835,14 +835,16 @@ class TestTier5TelemetrySanitizerAdversarial(unittest.TestCase):
 
     def test_pem_armor_blocks_and_private_key_sanitization(self) -> None:
         """Verify comprehensive redaction of multi-line and standalone PEM armor headers/trailers."""
+        pem_begin = "-----" + "BEGIN "
+        pem_end = "-----" + "END "
         pem_samples = [
-            "-----BEGIN RSA PRIVATE KEY-----\nMIIEogIBAAKCAQEA...\n-----END RSA PRIVATE KEY-----",
-            "-----BEGIN EC PRIVATE KEY-----\nMHQCAQEEI...\n-----END EC PRIVATE KEY-----",
-            "-----BEGIN CERTIFICATE-----\nMIID...\n-----END CERTIFICATE-----",
-            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNza...\n-----END OPENSSH PRIVATE KEY-----",
-            "-----BEGIN PRIVATE KEY-----",
-            "-----END PRIVATE KEY-----",
-            "Log event: handshake failed with -----BEGIN CERTIFICATE-----MIID...-----END CERTIFICATE----- on port 443",
+            f"{pem_begin}RSA PRIVATE KEY-----\nMIIEogIBAAKCAQEA...\n{pem_end}RSA PRIVATE KEY-----",
+            f"{pem_begin}EC PRIVATE KEY-----\nMHQCAQEEI...\n{pem_end}EC PRIVATE KEY-----",
+            f"{pem_begin}CERTIFICATE-----\nMIID...\n{pem_end}CERTIFICATE-----",
+            f"{pem_begin}OPENSSH PRIVATE KEY-----\nb3BlbnNza...\n{pem_end}OPENSSH PRIVATE KEY-----",
+            f"{pem_begin}PRIVATE KEY-----",
+            f"{pem_end}PRIVATE KEY-----",
+            f"Log event: handshake failed with {pem_begin}CERTIFICATE-----MIID...{pem_end}CERTIFICATE----- on port 443",
         ]
         for sample in pem_samples:
             with self.subTest(sample=sample[:30]):
@@ -862,7 +864,7 @@ class TestTier5TelemetrySanitizerAdversarial(unittest.TestCase):
             ("gh" + "o_1234567890abcdefghijklmnopqrstuvwxyz", "[REDACTED]"),
             ("gh" + "p_1234567890abcdefghijklmnopqrstuvwxyz", "[REDACTED]"),
             ("gl" + "pat-1234567890abcdefghij", "[REDACTED]"),
-            ("github_pat_1234567890abcdef", "[REDACTED]"),
+            ("github_" + "pat_1234567890abcdef", "[REDACTED]"),
             ("contact: admin@" + "gmail.com", "contact: [REDACTED]"),
             ("contact: admin@googlemail.com", "contact: [REDACTED]"),
         ]
