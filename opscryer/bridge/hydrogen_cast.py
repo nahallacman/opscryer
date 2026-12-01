@@ -29,6 +29,7 @@ _PUBLIC_ALLOWED_CAST_PROVIDERS: Tuple[str, ...] = (
 )
 _PUBLIC_ALLOWED_PROVIDER_SET = frozenset(_PUBLIC_ALLOWED_CAST_PROVIDERS)
 _BLOCKED_METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata", "instance-data"})
+_AWS_IMDS_V6 = ipaddress.ip_address("fd00:ec2::254")
 
 
 def _resolve_within_bundle(root: Path, candidate: Path, *, allow_root: bool = False) -> Path:
@@ -73,7 +74,7 @@ def _validate_public_cast_endpoint_url(url: str) -> str:
         return cleaned
     if parsed.username or parsed.password:
         raise ValueError("Embedded credentials are forbidden in cast endpoint URL")
-    host = (parsed.hostname or "").strip().lower().strip("[]")
+    host = (parsed.hostname or "").strip().lower().strip("[]").split("%", 1)[0].rstrip(".")
     if not host or host in _BLOCKED_METADATA_HOSTS or host in {"0.0.0.0", "::"}:
         raise ValueError("Blocked or missing cast endpoint hostname")
     # Permit loopback hosts, private cluster/local suffixes, or OPSCRYER_ALLOWED_HOST_SUFFIXES overrides.
@@ -88,9 +89,13 @@ def _validate_public_cast_endpoint_url(url: str) -> str:
         raise ValueError(
             "Public cast endpoint_url must target loopback, RFC1918 private, local://, .cluster.local, .internal, or .local"
         ) from exc
-    # Allow only loopback or RFC1918 private IPs; explicitly reject link-local IMDS (169.254/16, fe80::/10), multicast, and unspecified.
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        addr = mapped
+    # Allow only loopback or RFC1918 private IPs; explicitly reject AWS IPv6 IMDS, link-local, multicast, and unspecified.
     if (
-        not (addr.is_loopback or addr.is_private)
+        addr == _AWS_IMDS_V6
+        or not (addr.is_loopback or addr.is_private)
         or addr.is_link_local
         or addr.is_multicast
         or addr.is_unspecified

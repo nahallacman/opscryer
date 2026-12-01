@@ -274,26 +274,34 @@ class _PromNoRedirectHandler(urllib.request.HTTPRedirectHandler):
         raise ValueError("Outbound redirects are disabled for Prometheus telemetry probes")
 
 
+_AWS_IMDS_V6 = ipaddress.ip_address("fd00:ec2::254")
+
+
 def _validate_prometheus_url(raw_url: str | None) -> str:
     """Validate optional Prometheus URL against non-http(s) schemes and cloud IMDS/link-local SSRF."""
     candidate = str(raw_url or "").strip().rstrip("/")
     if not candidate:
         return ""
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in candidate):
+        raise ValueError("Prometheus URL contains invalid control or whitespace characters")
     parsed = urlsplit(candidate)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
         raise ValueError("Prometheus URL must use http or https with an explicit host")
     if parsed.username or parsed.password:
         raise ValueError("Prometheus URL must not embed credentials")
-    host = parsed.hostname.strip().lower()
-    if host in {"metadata.google.internal", "metadata", "169.254.169.254", "0.0.0.0", "::"}:
+    host = parsed.hostname.strip().lower().strip("[]").split("%", 1)[0].rstrip(".")
+    if not host or host in {"metadata.google.internal", "metadata", "instance-data", "169.254.169.254", "0.0.0.0", "::"}:
         raise ValueError("Prometheus URL targets a blocked metadata or unspecified address")
     try:
-        ip = ipaddress.ip_address(host.strip("[]"))
-        if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
-            raise ValueError("Prometheus URL targets a blocked link-local or multicast IP")
-    except ValueError as exc:
-        if "blocked" in str(exc):
-            raise
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return candidate
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    # Block AWS IPv6 IMDS (fd00:ec2::254), link-local (169.254/16, fe80::/10), unspecified, and multicast IPs.
+    if ip == _AWS_IMDS_V6 or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        raise ValueError("Prometheus URL targets a blocked metadata, link-local, or multicast IP")
     return candidate
 
 

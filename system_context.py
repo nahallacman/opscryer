@@ -45,7 +45,7 @@ VERIFIED_HOMELAB_GPU_INVENTORY: dict[str, Any] = {
             "memory_type": "GDDR6X",
             "architecture": "Ampere",
             "host_node": "nodegamma03 (10.20.3.13)",
-            "role": "Primary 24/7 In-Cluster K8s Ollama GPU Worker (ollama-service.ai-infra.svc:11434) & Media/Game Host",
+            "role": "Primary 24/7 In-Cluster K8s Local Inference GPU Worker & Compute Host",
             "preferred_local_models": ["phi3:latest", "nemotron-mini:4b", "llama3.1:8b"],
         },
         {

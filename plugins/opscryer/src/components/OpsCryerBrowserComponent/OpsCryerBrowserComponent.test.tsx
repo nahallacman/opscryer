@@ -7,6 +7,7 @@ import {
   postClearDelegatedTokenToIframe,
   postDelegatedTokenToIframe,
   requestScopedOAuthToken,
+  resolveOAuthApiRef,
   resolveOpscryerTargetOrigin,
   resolveSafeOpscryerUrl,
   sanitizeProviderSlug,
@@ -111,22 +112,87 @@ describe('Backstage OAuth2 PKCE delegated token bridge', () => {
     );
   });
 
-  it('accepts ready/authRequired only from exact expectedOrigin', () => {
+  it('accepts ready/authRequired/delegatedTokenAck only from exact expectedOrigin and iframe source', () => {
+    const iframeWindow = { marker: 'opscryer-iframe' };
+    const otherWindow = { marker: 'other-window' };
     expect(
       parseOpscryerIframeEvent(
-        { origin: 'https://evil.example.net', data: { type: 'opscryer:ready' } },
+        {
+          origin: 'https://evil.example.net',
+          source: iframeWindow,
+          data: { type: 'opscryer:ready' },
+        },
         'https://opscryer.example.com',
+        iframeWindow,
       ),
     ).toBeNull();
     expect(
       parseOpscryerIframeEvent(
         {
           origin: 'https://opscryer.example.com',
+          source: otherWindow,
+          data: { type: 'opscryer:ready' },
+        },
+        'https://opscryer.example.com',
+        iframeWindow,
+      ),
+    ).toBeNull();
+    expect(
+      parseOpscryerIframeEvent(
+        {
+          origin: 'https://opscryer.example.com',
+          source: iframeWindow,
+          data: { type: 'opscryer:ready' },
+        },
+        'https://opscryer.example.com',
+        iframeWindow,
+      ),
+    ).toEqual({ kind: 'ready' });
+    expect(
+      parseOpscryerIframeEvent(
+        {
+          origin: 'https://opscryer.example.com',
+          source: iframeWindow,
+          data: { type: 'OPSCRYER_READY' },
+        },
+        'https://opscryer.example.com',
+        iframeWindow,
+      ),
+    ).toEqual({ kind: 'ready' });
+    expect(
+      parseOpscryerIframeEvent(
+        {
+          origin: 'https://opscryer.example.com',
+          source: iframeWindow,
+          data: {
+            type: 'opscryer:delegatedTokenAck',
+            provider: 'GitHub',
+            accepted: true,
+          },
+        },
+        'https://opscryer.example.com',
+        iframeWindow,
+      ),
+    ).toEqual({ kind: 'delegatedTokenAck', provider: 'github', accepted: true });
+    expect(
+      parseOpscryerIframeEvent(
+        {
+          origin: 'https://opscryer.example.com',
+          source: iframeWindow,
           data: { type: 'opscryer:authRequired', providers: ['gitlab', 'bad/x'] },
         },
         'https://opscryer.example.com',
+        iframeWindow,
       ),
     ).toEqual({ kind: 'authRequired', providers: ['gitlab'] });
+  });
+
+  it('resolves Backstage OAuthApiRef dynamically from configured oauthProvider', () => {
+    expect(resolveOAuthApiRef('gitlab')).toBeDefined();
+    expect(resolveOAuthApiRef('github')).toBeDefined();
+    expect(resolveOAuthApiRef('github')).not.toBe(resolveOAuthApiRef('gitlab'));
+    expect(resolveOAuthApiRef('google')).toBeDefined();
+    expect(resolveOAuthApiRef('unknown-provider')).toBeUndefined();
   });
 
   it('requests scoped tokens cleanly for silent and interactive PKCE modes', async () => {

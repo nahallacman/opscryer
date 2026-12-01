@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 import golden_path_gates
@@ -266,8 +268,14 @@ class HostSnapshotBrowserListenerTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required to execute browser JavaScript")
     def test_index_html_postmessage_listener_enforces_origins_sanitizes_and_emits_event(self) -> None:
-        html = browser.render_standalone_browser_html()
-        self.assertEqual(html, (REPO_ROOT / "index.html").read_text(encoding="utf-8"))
+        default_html = browser.render_standalone_browser_html()
+        self.assertEqual(default_html, (REPO_ROOT / "index.html").read_text(encoding="utf-8"))
+        with patch.dict(
+            os.environ,
+            {"OPSCRYER_HOST_ALLOWED_ORIGINS": "https://portal.example.org,https://runtime.example.org"},
+            clear=False,
+        ):
+            html = browser.render_standalone_browser_html()
         script = html.split("<script>", 1)[1].split("</script>", 1)[0]
 
         harness = r"""
@@ -316,18 +324,18 @@ global.CustomEvent = class CustomEvent {
     this.detail = init ? init.detail : undefined;
   }
 };
+const parentWin = {
+  postMessage(msg, targetOrigin) {
+    parentPostedMessages.push({msg, targetOrigin});
+  },
+};
 global.window = {
   location: {
     origin: 'http://localhost:8088',
     hostname: '',
-    search: '?mode=mock&hostOrigin=https%3A%2F%2Fportal.example.org',
+    search: '?mode=mock&hostOrigin=https%3A%2F%2Fevil-query.example.org',
   },
-  parent: {
-    postMessage(msg, targetOrigin) {
-      parentPostedMessages.push({msg, targetOrigin});
-    },
-  },
-  __OPSCRYER_HOST_ALLOWED_ORIGINS__: ['https://runtime.example.org'],
+  parent: parentWin,
   addEventListener(type, cb) {
     if (!windowListeners[type]) windowListeners[type] = [];
     windowListeners[type].push(cb);
@@ -346,31 +354,53 @@ global.window = {
   assert.ok(bridge, 'OpsCryerHostSnapshotBridge must be exposed on window');
   assert.equal(window.__OPSCRYER_HOST_SNAPSHOT__, null);
 
-  // Ready handshake must be sent only to explicit trusted parent origins, NEVER '*'
-  assert.ok(parentPostedMessages.length >= 1);
+  // Query-string ?hostOrigin MUST be ignored fail-closed.
+  assert.equal(bridge.isTrustedOrigin('https://evil-query.example.org'), false);
+
+  // Ready handshake must be sent only to explicit server-configured parent origins, NEVER '*' or ?hostOrigin
+  assert.ok(parentPostedMessages.length >= 2);
   parentPostedMessages.forEach(call => {
     assert.notEqual(call.targetOrigin, '*');
-    assert.equal(call.msg.type, 'OPSCRYER_READY');
+    assert.notEqual(call.targetOrigin, 'https://evil-query.example.org');
+    assert.ok(call.msg.type === 'OPSCRYER_READY' || call.msg.type === 'opscryer:ready');
     assert.equal(call.msg.version, 1);
   });
   const readyTargets = parentPostedMessages.map(c => c.targetOrigin);
   assert.ok(readyTargets.includes('https://portal.example.org'));
   assert.ok(readyTargets.includes('https://runtime.example.org'));
 
-  const emitMessage = (origin, data) => {
-    (windowListeners['message'] || []).forEach(fn => fn({origin, data}));
+  const emitMessage = (origin, data, ...rest) => {
+    const source = rest.length > 0 ? rest[0] : parentWin;
+    (windowListeners['message'] || []).forEach(fn => fn({origin, data, source}));
   };
 
-  // 1. Untrusted origin must be rejected fail-closed
-  emitMessage('https://attacker.example.com', {
-    type: 'OPSCRYER_HOST_SNAPSHOT',
-    version: 1,
-    source: 'backstage',
-    revision: 1,
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    connected: true,
-    data: {catalogEntities: [{name: 'should-not-accept', kind: 'Component'}]},
-  });
+  // 1. Untrusted origin and ?hostOrigin spoofed origin must be rejected fail-closed
+  for (const badOrigin of ['https://attacker.example.com', 'https://evil-query.example.org']) {
+    emitMessage(badOrigin, {
+      type: 'OPSCRYER_HOST_SNAPSHOT',
+      version: 1,
+      source: 'backstage',
+      revision: 1,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      connected: true,
+      data: {catalogEntities: [{name: 'should-not-accept', kind: 'Component'}]},
+    });
+  }
+  assert.equal(window.__OPSCRYER_HOST_SNAPSHOT__, null);
+  assert.equal(dispatchedEvents.length, 0);
+
+  // 1b. Trusted cross-origin with null or non-parent event.source must be rejected fail-closed
+  for (const badSource of [null, undefined, {sibling: true}]) {
+    emitMessage('https://portal.example.org', {
+      type: 'OPSCRYER_HOST_SNAPSHOT',
+      version: 1,
+      source: 'backstage',
+      revision: 2,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      connected: true,
+      data: {catalogEntities: [{name: 'wrong-source', kind: 'Component'}]},
+    }, badSource);
+  }
   assert.equal(window.__OPSCRYER_HOST_SNAPSHOT__, null);
   assert.equal(dispatchedEvents.length, 0);
 
@@ -386,7 +416,7 @@ global.window = {
   });
   assert.equal(window.__OPSCRYER_HOST_SNAPSHOT__, null);
 
-  // 3. Trusted query-param origin with v1 providers (gitlab + kubernetes + aws) succeeds
+  // 3. Server-configured parent origin with v1 providers (gitlab + kubernetes + aws) succeeds
   emitMessage('https://portal.example.org', {
     type: 'OPSCRYER_HOST_SNAPSHOT',
     version: 1,
