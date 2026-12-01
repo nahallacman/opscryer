@@ -32,6 +32,19 @@ class OpenAPIContractTests(unittest.TestCase):
             "schema": {"type": "integer", "minimum": 10, "maximum": 5000},
         }])
 
+    def test_world_map_2d_layout_mode_enum_matches_engine(self):
+        from world_map_2d_standalone import WORLD_MAP_2D_MODES
+
+        spec = build_openapi_v3_spec()
+        op_2d = spec["paths"]["/api/v1/world-map-2d/layout"]["get"]
+        mode_param = next(p for p in op_2d["parameters"] if p["name"] == "mode")
+        self.assertEqual(mode_param["schema"]["enum"], list(WORLD_MAP_2D_MODES))
+        self.assertEqual(mode_param["schema"]["default"], "domain_grid")
+        # 2.5D/3D world-map layout retains its own 3D clustering modes.
+        op_3d = spec["paths"]["/api/v1/world-map/layout"]["get"]
+        mode_3d = next(p for p in op_3d["parameters"] if p["name"] == "mode")
+        self.assertEqual(mode_3d["schema"]["enum"], ["unit_type", "domain_squads", "graph_layers", "cloud_3d"])
+
     def run_cli(self, *args):
         root = Path(__file__).resolve().parents[1]
         return subprocess.run(

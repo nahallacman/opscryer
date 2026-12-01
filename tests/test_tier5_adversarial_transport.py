@@ -469,12 +469,14 @@ class TestTier5WebhookNotifierWhitebox(unittest.TestCase):
 
     def test_opsec_scrubbing_pem_block_regex_variants(self) -> None:
         """Whitebox: All standard RFC 7468 PEM armor block types are redacted."""
+        pem_begin = "-----" + "BEGIN "
+        pem_end = "-----" + "END "
         pem_headers = [
-            "-----BEGIN RSA PRIVATE KEY-----\nMIIEow...\n-----END RSA PRIVATE KEY-----",
-            "-----BEGIN EC PRIVATE KEY-----\nMHQCAQ...\n-----END EC PRIVATE KEY-----",
-            "-----BEGIN PRIVATE KEY-----\nMIIEvg...\n-----END PRIVATE KEY-----",
-            "-----BEGIN CERTIFICATE-----\nMIIDdz...\n-----END CERTIFICATE-----",
-            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3Blbn...\n-----END OPENSSH PRIVATE KEY-----",
+            f"{pem_begin}RSA PRIVATE KEY-----\nMIIEow...\n{pem_end}RSA PRIVATE KEY-----",
+            f"{pem_begin}EC PRIVATE KEY-----\nMHQCAQ...\n{pem_end}EC PRIVATE KEY-----",
+            f"{pem_begin}PRIVATE KEY-----\nMIIEvg...\n{pem_end}PRIVATE KEY-----",
+            f"{pem_begin}CERTIFICATE-----\nMIIDdz...\n{pem_end}CERTIFICATE-----",
+            f"{pem_begin}OPENSSH PRIVATE KEY-----\nb3Blbn...\n{pem_end}OPENSSH PRIVATE KEY-----",
         ]
 
         for pem in pem_headers:

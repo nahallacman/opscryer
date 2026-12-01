@@ -24,9 +24,11 @@ Architectural Boundary (Hackathon & IP Partitioning):
 from __future__ import annotations
 
 import argparse
+import base64
 from collections import deque
 from collections.abc import Mapping
 from copy import deepcopy
+import hashlib
 import http.server
 import ipaddress
 import json
@@ -182,11 +184,22 @@ _PERMITTED_GATEWAY_IP_NETWORKS = (
 def _is_permitted_gateway_host(raw_host: str) -> bool:
     """Allow loopback, RFC1918 private IPs, cluster/local DNS suffixes, or configured hosts."""
     text = str(raw_host or "").strip()
-    if not text or "@" in text or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text):
+    # Reject empty hosts, credentials, path/query/fragment delimiters, whitespace, or control chars.
+    if (
+        not text
+        or any(ch in text for ch in ("@", "/", "?", "#", "\\"))
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text)
+    ):
         return False
-    parsed = urlsplit(f"http://{text}")
+    try:
+        parsed = urlsplit(f"http://{text}")
+        _ = parsed.port
+    except ValueError:
+        return False
+    if parsed.path or parsed.query or parsed.fragment or parsed.username is not None or parsed.password is not None:
+        return False
     host_only = (parsed.hostname or "").strip().lower().strip("[]")
-    if not host_only:
+    if not host_only or host_only.endswith("."):
         return False
     # Permit localhost plus default cluster/local suffixes or OPSCRYER_ALLOWED_HOST_SUFFIXES overrides.
     if host_only == "localhost" or any(
@@ -205,6 +218,42 @@ def _is_permitted_gateway_host(raw_host: str) -> bool:
         return False
     # Allow only loopback, RFC1918 IPv4, or IPv6 ULA literals; block public, RFC 5737, IMDS, multicast, and unspecified IPs.
     return any(addr in net for net in _PERMITTED_GATEWAY_IP_NETWORKS)
+
+
+_INLINE_SCRIPT_RE = re.compile(r"<script\b[^>]*>(.*?)</script>", re.DOTALL | re.IGNORECASE)
+_INLINE_EVENT_HANDLER_RE = re.compile(
+    r"""\bon[a-z]+\s*=\s*(?:"([^"]*)"|'([^']*)')""",
+    re.IGNORECASE,
+)
+
+
+def _compute_html_csp_script_directive(html_body: bytes | None) -> str:
+    """Build a strict script-src directive using SHA-256 hashes of static inline scripts/handlers."""
+    if not html_body:
+        return "script-src 'none'"
+    text = html_body.decode("utf-8", errors="replace")
+    tokens: list[str] = ["'self'"]
+    script_hashes: list[str] = []
+    for match in _INLINE_SCRIPT_RE.finditer(text):
+        body = match.group(1)
+        if body:
+            digest = base64.b64encode(hashlib.sha256(body.encode("utf-8")).digest()).decode("ascii")
+            script_hashes.append(f"'sha256-{digest}'")
+    handler_hashes: list[str] = []
+    for match in _INLINE_EVENT_HANDLER_RE.finditer(text):
+        handler = match.group(1) if match.group(1) is not None else (match.group(2) or "")
+        if handler:
+            # HTML entities in inline attribute values are decoded by browsers before hashing.
+            import html as _html_mod
+
+            decoded_handler = _html_mod.unescape(handler)
+            digest = base64.b64encode(hashlib.sha256(decoded_handler.encode("utf-8")).digest()).decode("ascii")
+            handler_hashes.append(f"'sha256-{digest}'")
+    tokens.extend(dict.fromkeys(script_hashes))
+    if handler_hashes:
+        tokens.append("'unsafe-hashes'")
+        tokens.extend(dict.fromkeys(handler_hashes))
+    return "script-src " + " ".join(tokens)
 
 
 def _resolve_frame_ancestors_csp() -> str | None:
@@ -239,30 +288,119 @@ def _resolve_frame_ancestors_csp() -> str | None:
     return "frame-ancestors " + " ".join(dict.fromkeys(valid_tokens))
 
 
+def _build_content_security_policy(
+    *,
+    is_html: bool = False,
+    html_body: bytes | None = None,
+) -> tuple[str, bool]:
+    """Build strict CSP header value and return ``(csp_value, has_custom_frame_ancestors)``."""
+    frame_anc = _resolve_frame_ancestors_csp()
+    directives = [
+        "default-src 'self'",
+        _compute_html_csp_script_directive(html_body) if is_html else "script-src 'none'",
+        "style-src 'self' 'unsafe-inline'" if is_html else "style-src 'none'",
+        "img-src 'self' data:" if is_html else "img-src 'none'",
+        "connect-src 'self'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+        frame_anc if frame_anc else "frame-ancestors 'none'",
+    ]
+    return "; ".join(directives), bool(frame_anc)
+
+
+def _normalize_host_port(netloc: str, scheme: str = "http") -> str | None:
+    """Normalize ``host[:port]`` into lowercase canonical form for exact Origin == Host checks."""
+    text = str(netloc or "").strip()
+    if not text or any(ch in text for ch in ("@", "/", "?", "#", "\\")):
+        return None
+    try:
+        parsed = urlsplit(f"{scheme}://{text}")
+        port = parsed.port
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return None
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    default_port = 443 if scheme.lower() == "https" else 80
+    if port is None or port == default_port:
+        return host
+    return f"{host}:{port}"
+
+
 def _validate_post_request_security(headers: Any) -> tuple[bool, int, str]:
-    """Enforce cross-site POST protections and Content-Type validation when supplied."""
+    """Enforce strict same-origin POST protections, Origin == Host parity, and JSON Content-Type."""
     fetch_site = str(headers.get("Sec-Fetch-Site") or "").strip().lower()
-    if fetch_site == "cross-site":
+    if fetch_site and fetch_site not in {"same-origin", "none"}:
         return False, 403, "Cross-site POST request blocked"
+
+    host_header = str(headers.get("Host") or "").strip()
     origin = str(headers.get("Origin") or "").strip()
     referer = str(headers.get("Referer") or "").strip()
-    source_url = origin or referer
-    if source_url:
-        parsed = urlsplit(source_url)
-        # Reject non-HTTP schemes, missing netloc, embedded credentials, or external origins/referers.
+
+    if origin:
+        if origin.lower() == "null":
+            return False, 403, "Null origin POST request blocked"
+        try:
+            parsed = urlsplit(origin)
+            _ = parsed.port
+        except ValueError:
+            return False, 403, "Malformed Origin header blocked"
+        # Reject non-HTTP schemes, credentials, paths/queries, non-permitted hosts, or Origin != Host mismatches.
         if (
             parsed.scheme.lower() not in {"http", "https"}
             or not parsed.netloc
-            or parsed.username
-            or parsed.password
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
             or not _is_permitted_gateway_host(parsed.netloc)
         ):
             return False, 403, "Cross-origin POST request blocked"
+        if host_header:
+            origin_hp = _normalize_host_port(parsed.netloc, parsed.scheme)
+            host_hp = _normalize_host_port(host_header, parsed.scheme)
+            if not origin_hp or not host_hp or origin_hp != host_hp:
+                return False, 403, "Origin/Host mismatch POST request blocked"
+    elif referer:
+        try:
+            parsed_ref = urlsplit(referer)
+            _ = parsed_ref.port
+        except ValueError:
+            return False, 403, "Malformed Referer header blocked"
+        # Reject non-HTTP schemes, embedded credentials, unpermitted hosts, or cross-host referers.
+        if (
+            parsed_ref.scheme.lower() not in {"http", "https"}
+            or not parsed_ref.netloc
+            or parsed_ref.username is not None
+            or parsed_ref.password is not None
+            or not _is_permitted_gateway_host(parsed_ref.netloc)
+        ):
+            return False, 403, "Cross-origin POST request blocked"
+        if host_header:
+            ref_hp = _normalize_host_port(parsed_ref.netloc, parsed_ref.scheme)
+            host_hp = _normalize_host_port(host_header, parsed_ref.scheme)
+            if not ref_hp or not host_hp or ref_hp != host_hp:
+                return False, 403, "Referer/Host mismatch POST request blocked"
+
+    raw_len = str(headers.get("Content-Length") or "").strip()
+    has_non_empty_body = bool(str(headers.get("Transfer-Encoding") or "").strip())
+    if raw_len:
+        try:
+            has_non_empty_body = has_non_empty_body or int(raw_len) > 0
+        except ValueError:
+            has_non_empty_body = True
+
     raw_ct = headers.get("Content-Type")
     if raw_ct is not None and str(raw_ct).strip():
         mime = str(raw_ct).split(";")[0].strip().lower()
         if mime != "application/json":
             return False, 415, "Unsupported Media Type: application/json required"
+    elif has_non_empty_body:
+        return False, 415, "Unsupported Media Type: application/json required"
     return True, 200, ""
 
 CONTRACT_VERSION = "1.0-separable-spatial-graph-contract"
@@ -712,16 +850,17 @@ def _is_blocked_brain_ip(host_only: str) -> bool:
     )
 
 
-def _get_validated_upstream_url(env_var: str) -> str:
-    """Dynamically read and validate an upstream API base URL against SSRF/IMDS/credential smuggling."""
-    raw = os.environ.get(env_var, "").strip().rstrip("/")
+def _validate_upstream_url_value(raw_value: str) -> str:
+    """Validate an upstream API base URL against SSRF/IMDS/credential smuggling and trailing-dot bypasses."""
+    raw = str(raw_value or "").strip().rstrip("/")
     if not raw or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw):
         return ""
     try:
         parsed = urlsplit(raw)
+        _ = parsed.port
     except ValueError:
         return ""
-    # Reject non-HTTP(S) schemes, missing host, embedded credentials, query strings, or fragments
+    # Reject non-HTTP(S) schemes, missing host, embedded credentials, query strings, or fragments.
     if (
         parsed.scheme.lower() not in {"http", "https"}
         or not parsed.netloc
@@ -732,12 +871,17 @@ def _get_validated_upstream_url(env_var: str) -> str:
         or parsed.fragment
     ):
         return ""
-    host_only = (parsed.hostname or "").strip().lower().strip("[]").split("%", 1)[0]
+    host_only = (parsed.hostname or "").strip().lower().strip("[]").split("%", 1)[0].rstrip(".")
     if not host_only or host_only in _BLOCKED_BRAIN_HOSTS or _is_blocked_brain_ip(host_only):
         return ""
     if not _is_permitted_gateway_host(parsed.netloc):
         return ""
     return raw
+
+
+def _get_validated_upstream_url(env_var: str) -> str:
+    """Dynamically read and validate an upstream API base URL against SSRF/IMDS/credential smuggling."""
+    return _validate_upstream_url_value(os.environ.get(env_var, ""))
 
 
 def _get_brain_api_url() -> str:
@@ -771,15 +915,43 @@ def _resolve_gateway_mls_clearance() -> tuple[int, list[str]]:
     except ValueError:
         rank = 0
     raw_comps = os.environ.get("OPSCRYER_VIEWER_COMPARTMENTS", "")
-    comps = sorted({c.strip() for c in raw_comps.split(",") if c.strip()})
+    comps = sorted({c.strip().lower() for c in raw_comps.split(",") if c.strip()})
     return rank, comps
+
+
+def _is_mls_meta_dominated(mls: Mapping[str, Any] | None, viewer_rank: int, comp_set: frozenset[str]) -> bool:
+    """Return True iff viewer `(rank, compartments)` dominates extracted MLS metadata."""
+    if mls is None:
+        return True
+    try:
+        node_rank = int(mls.get("classification_rank", 0))
+    except (TypeError, ValueError):
+        return False
+    node_comps = frozenset(str(c).strip().lower() for c in (mls.get("compartments") or []) if str(c).strip())
+    return viewer_rank >= node_rank and node_comps.issubset(comp_set)
 
 
 def _filter_gateway_catalog_by_mls(payload: Any) -> Any:
     """Apply fail-closed MLS dominance filtering to any spatial graph catalog served by the OpsCryer HTTP gateway."""
-    if not isinstance(payload, dict) or not isinstance(payload.get("nodes"), list):
-        return payload
     from opscryer.bridge.opscryer_bridge import _extract_node_mls, filter_spatial_catalog_by_clearance
+
+    viewer_rank, viewer_comps = _resolve_gateway_mls_clearance()
+    # Fail closed on unexpected non-dict or non-list catalog structures rather than passing through raw data.
+    if not isinstance(payload, dict) or not isinstance(payload.get("nodes"), list):
+        return {
+            "schema_version": CONTRACT_VERSION,
+            "nodes": [],
+            "edges": [],
+            "node_count": 0,
+            "edge_count": 0,
+            "error": "mls_invalid_catalog_structure",
+            "security_posture": {
+                "system_high": False,
+                "viewer_rank": viewer_rank,
+                "viewer_compartments": viewer_comps,
+                "redacted_stub_count": 0,
+            },
+        }
 
     had_posture = "security_posture" in payload
     has_mls_nodes = any(isinstance(n, dict) and _extract_node_mls(n) is not None for n in payload.get("nodes", []))
@@ -787,7 +959,6 @@ def _filter_gateway_catalog_by_mls(payload: Any) -> Any:
         os.environ.get("OPSCRYER_VIEWER_RANK", "").strip()
         or os.environ.get("OPSCRYER_VIEWER_COMPARTMENTS", "").strip()
     )
-    viewer_rank, viewer_comps = _resolve_gateway_mls_clearance()
     filtered = filter_spatial_catalog_by_clearance(
         payload,
         viewer_rank=viewer_rank,
@@ -800,42 +971,148 @@ def _filter_gateway_catalog_by_mls(payload: Any) -> Any:
         had_posture
         or has_mls_nodes
         or explicit_env
-        or posture.get("stripped_opaque_count", 0) > 0
         or posture.get("redacted_stub_count", 0) > 0
     ):
         filtered.pop("security_posture", None)
     return filtered
 
 
-def _is_sse_chunk_permitted_by_mls(chunk: str, viewer_rank: int, viewer_compartments: list[str]) -> bool:
-    """Suppress SSE events whose embedded MLS metadata is not dominated by the active gateway clearance."""
+def _filter_gateway_json_payload_by_mls(
+    payload: Any,
+    *,
+    allowed_node_ids: set[str] | None = None,
+) -> Any:
+    """Filter non-catalog Brain/ask/source JSON payloads by MLS dominance (fail closed)."""
     from opscryer.bridge.opscryer_bridge import _extract_node_mls
 
-    comp_set = frozenset(viewer_compartments)
-    for line in chunk.splitlines():
-        if not line.startswith("data:"):
+    if not isinstance(payload, dict):
+        return {"error": "mls_invalid_payload", "redacted": True}
+
+    viewer_rank, viewer_comps = _resolve_gateway_mls_clearance()
+    comp_set = frozenset(viewer_comps)
+
+    # Check top-level payload MLS classification first; fail closed if the whole envelope is non-dominated.
+    if not _is_mls_meta_dominated(_extract_node_mls(payload), viewer_rank, comp_set):
+        return {
+            "status": "restricted_by_mls",
+            "redacted": True,
+            "answer": "Access restricted by MLS clearance.",
+            "matches": [],
+            "results": [],
+            "quick_links": [],
+            "cited_node_ids": [],
+        }
+
+    # If the payload is itself a spatial graph catalog, route through the full catalog filter.
+    if "nodes" in payload:
+        return _filter_gateway_catalog_by_mls(payload)
+
+    out = deepcopy(payload)
+    stripped_any = False
+
+    def _entry_permitted(item: Any) -> bool:
+        if not isinstance(item, dict):
+            return True
+        if not _is_mls_meta_dominated(_extract_node_mls(item), viewer_rank, comp_set):
+            return False
+        if allowed_node_ids is not None:
+            raw_id = item.get("id") or item.get("node_id")
+            if raw_id is not None and str(raw_id) not in allowed_node_ids:
+                return False
+        return True
+
+    for list_key in ("matches", "results", "bm25_hits", "sources", "items", "scopes"):
+        if list_key not in out:
             continue
-        raw_json = line[len("data:"):].strip()
-        if not raw_json:
+        raw_val = out.get(list_key)
+        if not isinstance(raw_val, list):
+            out[list_key] = []
+            stripped_any = True
+            continue
+        kept = [item for item in raw_val if _entry_permitted(item)]
+        if len(kept) != len(raw_val):
+            stripped_any = True
+        out[list_key] = kept
+
+    if allowed_node_ids is not None and isinstance(out.get("cited_node_ids"), list):
+        kept_cited = [cid for cid in out["cited_node_ids"] if str(cid) in allowed_node_ids]
+        if len(kept_cited) != len(out["cited_node_ids"]):
+            stripped_any = True
+        out["cited_node_ids"] = kept_cited
+
+    # If ask/search matches were stripped by MLS, scrub potentially tainted free-text summary/answer fields.
+    if stripped_any:
+        if "answer" in out and not out.get("matches"):
+            out["answer"] = "No accessible nodes matched under active MLS clearance."
+        if "summary" in out and not out.get("matches") and not out.get("results"):
+            out["summary"] = "Filtered by MLS clearance."
+        if isinstance(out.get("quick_links"), list) and not out.get("matches"):
+            out["quick_links"] = []
+    return out
+
+
+def _object_tree_permitted_by_mls(
+    obj: Any,
+    viewer_rank: int,
+    comp_set: frozenset[str],
+    *,
+    depth: int = 0,
+    max_depth: int = 16,
+) -> bool:
+    """Recursively verify every dict/node inside a parsed SSE payload is dominated by viewer clearance."""
+    from opscryer.bridge.opscryer_bridge import _extract_node_mls
+
+    if depth > max_depth:
+        return False
+    if isinstance(obj, dict):
+        mls = _extract_node_mls(obj)
+        if not _is_mls_meta_dominated(mls, viewer_rank, comp_set):
+            return False
+        for val in obj.values():
+            if isinstance(val, (dict, list)) and not _object_tree_permitted_by_mls(
+                val, viewer_rank, comp_set, depth=depth + 1, max_depth=max_depth
+            ):
+                return False
+        return True
+    if isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, (dict, list)) and not _object_tree_permitted_by_mls(
+                item, viewer_rank, comp_set, depth=depth + 1, max_depth=max_depth
+            ):
+                return False
+        return True
+    return True
+
+
+def _is_sse_chunk_permitted_by_mls(chunk: str, viewer_rank: int, viewer_compartments: list[str]) -> bool:
+    """Reassemble full SSE events, inspect nested objects, and fail closed on malformed JSON."""
+    if not isinstance(chunk, str):
+        return False
+    comp_set = frozenset(str(c).strip().lower() for c in (viewer_compartments or []) if str(c).strip())
+    normalized = chunk.replace("\r\n", "\n").replace("\r", "\n")
+    event_blocks = [block for block in normalized.split("\n\n") if block.strip()]
+    for block in event_blocks:
+        data_lines: list[str] = []
+        for line in block.split("\n"):
+            if line.startswith(":"):
+                continue
+            if line.startswith("data:"):
+                raw_part = line[len("data:"):]
+                if raw_part.startswith(" "):
+                    raw_part = raw_part[1:]
+                data_lines.append(raw_part)
+        if not data_lines:
+            continue
+        joined_data = "\n".join(data_lines).strip()
+        if not joined_data:
             continue
         try:
-            obj = json.loads(raw_json)
+            parsed = json.loads(joined_data)
         except json.JSONDecodeError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        # Inspect both the outer event envelope and nested event.data payload for any MLS metadata.
-        candidates = [obj]
-        if isinstance(obj.get("data"), dict):
-            candidates.append(obj["data"])
-        for cand in candidates:
-            mls = _extract_node_mls(cand)
-            if mls is None:
-                continue
-            node_rank = int(mls.get("classification_rank", 0))
-            node_comps = frozenset(str(c).strip() for c in (mls.get("compartments") or []) if str(c).strip())
-            if not (viewer_rank >= node_rank and node_comps.issubset(comp_set)):
-                return False
+            # Fail closed on truncated, multi-line split, or malformed JSON payloads.
+            return False
+        if not _object_tree_permitted_by_mls(parsed, viewer_rank, comp_set):
+            return False
     return True
 
 
@@ -1008,7 +1285,14 @@ def _proxy_brain_json_request(
                 return 502, {"error": "Invalid JSON response from Brain API"}
             if not isinstance(parsed, dict):
                 return 502, {"error": "Invalid JSON response from Brain API"}
-            return int(resp.status), parsed
+            status_int = int(resp.status)
+            if status_int == 200:
+                parsed = (
+                    _filter_gateway_catalog_by_mls(parsed)
+                    if "nodes" in parsed
+                    else _filter_gateway_json_payload_by_mls(parsed)
+                )
+            return status_int, parsed
     except _BrainProxyRedirectError:
         return 502, {"error": "Brain API redirect blocked"}
     except urllib.error.HTTPError as err:
@@ -1227,70 +1511,76 @@ def compute_demo_shortest_path(
 
 _NANOMACHINE_SWARM_LOCK = threading.Lock()
 
-_IN_CLUSTER_SWARM_ENDPOINTS: dict[str, dict[str, str]] = {
-    "swarm-memory": {
-        "base_url": "http://swarm-memory.dev-envs.svc.cluster.local:8090",
-        "probe_path": "/api/v1/c2/status",
-        "browser_proxy_path": "/api/v1/c2/status",
-        "namespace_node_id": "k8s/Namespace//dev-envs",
-    },
-    "agy-ai-orchestrator": {
-        "base_url": "http://agy-ai-orchestrator.dev-envs.svc.cluster.local:8094",
-        "probe_path": "/api/v1/orchestrator/status",
-        "browser_proxy_path": "/api/v1/tactical-deck/summary",
-        "namespace_node_id": "k8s/Namespace//dev-envs",
-    },
-    "argon-planner": {
-        "base_url": "http://argon-planner.dev-envs.svc.cluster.local:8095",
-        "probe_path": "/healthz",
-        "browser_proxy_path": "/api/v1/playbooks",
-        "namespace_node_id": "k8s/Namespace//dev-envs",
-    },
-    "nanobot-4gpu": {
-        "base_url": "http://ollama-service.ai-infra.svc.cluster.local:11434",
-        "probe_path": "/api/ps",
-        "browser_proxy_path": "/api/v1/capacity",
-        "namespace_node_id": "k8s/Namespace//ai-infra",
-    },
-    "argon-overnight-autopilot": {
-        "base_url": "http://argon-overnight-autopilot.dev-envs.svc.cluster.local:8098",
-        "probe_path": "/healthz",
-        "browser_proxy_path": "/api/v1/c2/infra-audit",
-        "namespace_node_id": "k8s/Namespace//dev-envs",
-    },
-    "agy-master-sandbox": {
-        "base_url": "http://swarm-memory.dev-envs.svc.cluster.local:8090",
-        "probe_path": "/api/v1/c2/systems-tree",
-        "browser_proxy_path": "/api/v1/c2/systems-tree",
-        "namespace_node_id": "k8s/Namespace//dev-envs",
-    },
-    "ollama-inference": {
-        "base_url": "http://ollama-service.ai-infra.svc.cluster.local:11434",
-        "probe_path": "/api/tags",
-        "browser_proxy_path": "/api/v1/models",
-        "namespace_node_id": "k8s/Namespace//ai-infra",
-    },
-}
+# Empty by default in public/prod builds; live service probes require explicit allowlisted env config.
+_IN_CLUSTER_SWARM_ENDPOINTS: dict[str, dict[str, str]] = {}
+_SAFE_PROBE_PATH_RE = re.compile(r"^/[A-Za-z0-9._/-]{0,128}$")
+
+
+def _resolve_configured_swarm_endpoints() -> dict[str, dict[str, str]]:
+    """Resolve optional allowlisted swarm probe targets strictly from validated env configuration."""
+    resolved: dict[str, dict[str, str]] = {}
+    raw_json = os.environ.get("OPSCRYER_SWARM_ENDPOINTS_JSON", "").strip()
+    if raw_json:
+        try:
+            parsed = json.loads(raw_json)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            for raw_id, cfg in parsed.items():
+                svc_id = str(raw_id or "").strip()
+                if not svc_id or not isinstance(cfg, dict):
+                    continue
+                base_url = _validate_upstream_url_value(str(cfg.get("base_url") or ""))
+                probe_path = str(cfg.get("probe_path") or "/healthz").strip()
+                proxy_path = str(cfg.get("browser_proxy_path") or "/api/v1/swarm/c2-summary").strip()
+                ns_node_id = str(cfg.get("namespace_node_id") or "").strip()
+                # Require validated base_url and clean relative probe/proxy paths without traversal.
+                if (
+                    not base_url
+                    or ".." in probe_path
+                    or not _SAFE_PROBE_PATH_RE.fullmatch(probe_path)
+                    or ".." in proxy_path
+                    or not _SAFE_PROBE_PATH_RE.fullmatch(proxy_path)
+                ):
+                    continue
+                resolved[svc_id] = {
+                    "base_url": base_url,
+                    "probe_path": probe_path,
+                    "browser_proxy_path": proxy_path,
+                    "namespace_node_id": ns_node_id,
+                }
+    swarm_api = _get_swarm_api_url()
+    if swarm_api and "swarm-c2-bus" not in resolved:
+        resolved["swarm-c2-bus"] = {
+            "base_url": swarm_api,
+            "probe_path": "/api/v1/ramcache/stats",
+            "browser_proxy_path": "/api/v1/swarm/c2-summary",
+            "namespace_node_id": "",
+        }
+    return resolved
 
 
 def _scrub_live_payload_safe(value: Any) -> Any:
-    """Ensure any live-probed cluster payload has zero OPSEC-forbidden hostnames or private IPs."""
+    """Ensure any live-probed cluster payload has zero OPSEC-forbidden hostnames or private IPs; fail closed."""
     try:
         from tactical_security_deck import _scrub_opsec
 
         return _scrub_opsec(value)
     except Exception:
-        return value
+        return {"redacted": True, "error": "sanitizer_unavailable"}
 
 
 _CACHED_CLUSTER_CATALOG_SUMMARY: dict[str, Any] | None = None
 
 
 def _probe_http_json_safe(url: str, timeout_s: float = 0.45) -> tuple[bool, float, dict[str, Any]]:
-    """Perform a non-blocking bounded HTTP GET probe and return (reachable, elapsed_ms, scrubbed_payload)."""
+    """Perform a non-blocking bounded HTTP GET probe against a validated allowlisted URL."""
     import urllib.request
 
     t0 = time.perf_counter()
+    if not _validate_upstream_url_value(url.split("?", 1)[0]):
+        elapsed_ms = max(0.5, round((time.perf_counter() - t0) * 1000.0, 2))
+        return False, elapsed_ms, {"probe_status": "blocked_unvalidated_endpoint"}
     # Avoid multi-second Windows LLMNR/mDNS getaddrinfo stalls for .svc.cluster.local when running outside a K8s pod
     if ".svc.cluster.local" in url and not os.environ.get("KUBERNETES_SERVICE_HOST"):
         elapsed_ms = max(0.5, round((time.perf_counter() - t0) * 1000.0, 2))
@@ -1343,12 +1633,13 @@ def _summarize_local_live_cluster_catalog() -> dict[str, Any]:
 
 
 def probe_real_connected_tools() -> dict[str, Any]:
-    """Probe live in-cluster Swarm/C2 services and summarize the real 662-node K8s cluster topology."""
+    """Probe explicitly env-configured allowlisted services and summarize sanitized cluster topology."""
     t0 = time.perf_counter()
     cluster_summary = _summarize_local_live_cluster_catalog()
+    configured_endpoints = _resolve_configured_swarm_endpoints()
     services_out: dict[str, Any] = {}
     reachable_count = 0
-    for svc_id, cfg in _IN_CLUSTER_SWARM_ENDPOINTS.items():
+    for svc_id, cfg in configured_endpoints.items():
         ok, ms, data = _probe_http_json_safe(cfg["base_url"] + cfg["probe_path"], timeout_s=0.35)
         if ok:
             reachable_count += 1
@@ -1365,10 +1656,10 @@ def probe_real_connected_tools() -> dict[str, Any]:
     total_ms = max(1.0, round((time.perf_counter() - t0) * 1000.0, 2))
     return {
         "schema_version": "1.0-connected-tools-snapshot",
-        "status": "CONNECTED",
+        "status": "CONNECTED" if configured_endpoints else "STANDALONE_NO_ENDPOINTS",
         "probe_duration_ms": total_ms,
         "reachable_k8s_services": reachable_count,
-        "total_configured_services": len(_IN_CLUSTER_SWARM_ENDPOINTS),
+        "total_configured_services": len(configured_endpoints),
         "live_cluster_topology": cluster_summary,
         "services": services_out,
     }
@@ -1376,13 +1667,19 @@ def probe_real_connected_tools() -> dict[str, Any]:
 
 def _execute_real_live_cluster_cast(ability_id: str, unit_id: str, entry: dict[str, Any]) -> tuple[float, list[dict[str, Any]], dict[str, Any]]:
     """
-    Execute a real 3-phase wall-clock operation against live in-cluster services and local K8s/Jev engines
-    when simulate_duration_ms is not provided, returning (total_ms, cast_phases, live_probe_detail).
+    Execute a real 3-phase wall-clock operation against explicitly env-configured services (disabled by default)
+    and local K8s/triage engines when simulate_duration_ms is not provided.
     """
     t_start = time.perf_counter()
-    svc_cfg = _IN_CLUSTER_SWARM_ENDPOINTS.get(unit_id) or _IN_CLUSTER_SWARM_ENDPOINTS["swarm-memory"]
-    probe_url = svc_cfg["base_url"] + svc_cfg["probe_path"]
-    ok_p1, _, p1_payload = _probe_http_json_safe(probe_url, timeout_s=0.35)
+    configured_endpoints = _resolve_configured_swarm_endpoints()
+    svc_cfg = configured_endpoints.get(unit_id)
+    if svc_cfg is not None:
+        probe_url: str | None = svc_cfg["base_url"] + svc_cfg["probe_path"]
+        ok_p1, _, p1_payload = _probe_http_json_safe(probe_url, timeout_s=0.35)
+    else:
+        probe_url = None
+        ok_p1 = False
+        p1_payload = {"probe_status": "probe_disabled_unconfigured"}
     t_p1 = max(0.5, round((time.perf_counter() - t_start) * 1000.0, 2))
 
     # Phase 2: Real live cluster catalog & namespace readiness inspection
@@ -1437,27 +1734,27 @@ def _execute_real_live_cluster_cast(ability_id: str, unit_id: str, entry: dict[s
 
 
 _NANOMACHINE_SWARM_UNITS: list[dict[str, Any]] = [
-    {"unit_id": "nanobot-4gpu", "label": "nanobot-4gpu (4-GPU Inference Worker)", "role": "gpu_worker", "node_id": "swarm-unit-nanobot-4gpu"},
-    {"unit_id": "agy-ai-orchestrator", "label": "agy-ai-orchestrator (Swarm C2 Coordinator)", "role": "c2_orchestrator", "node_id": "swarm-unit-agy-orchestrator"},
-    {"unit_id": "agy-master-sandbox", "label": "agy-master-sandbox (Ephemeral DevContainer Pod)", "role": "sandbox_executor", "node_id": "swarm-unit-master-sandbox"},
-    {"unit_id": "argon-planner", "label": "argon-planner (System-2 Playbook Distiller)", "role": "system2_planner", "node_id": "swarm-unit-argon-planner"},
-    {"unit_id": "swarm-memory", "label": "swarm-memory (DDR4 RAMCache & ZFS Write-Behind)", "role": "memory_bus", "node_id": "swarm-unit-swarm-memory"},
+    {"unit_id": "gpu-inference-worker", "label": "gpu-inference-worker (Local GPU Inference Worker)", "role": "gpu_worker", "node_id": "swarm-unit-gpu-worker"},
+    {"unit_id": "swarm-c2-coordinator", "label": "swarm-c2-coordinator (Swarm C2 Coordinator)", "role": "c2_orchestrator", "node_id": "swarm-unit-c2-coordinator"},
+    {"unit_id": "sandbox-executor", "label": "sandbox-executor (Ephemeral Sandbox Pod)", "role": "sandbox_executor", "node_id": "swarm-unit-sandbox-executor"},
+    {"unit_id": "playbook-distiller", "label": "playbook-distiller (System-2 Playbook Distiller)", "role": "system2_planner", "node_id": "swarm-unit-playbook-distiller"},
+    {"unit_id": "ramcache-memory-bus", "label": "ramcache-memory-bus (In-Memory Cache & Checkpoint Bus)", "role": "memory_bus", "node_id": "swarm-unit-memory-bus"},
     {"unit_id": "unit-demo-orchestrator", "label": "demo-ai-unit-01 (Autonomous RTS Assistant)", "role": "rts_assistant", "node_id": "unit-demo-orchestrator"},
 ]
 
 _NANOMACHINE_ABILITIES_STATE: dict[str, dict[str, Any]] = {
     "reground_ram_rag": {
         "ability_id": "reground_ram_rag",
-        "label": "⚡ Reground DDR4 RAM RAG",
-        "default_unit_id": "nanobot-4gpu",
-        "cast_cause_summary": "Sending C2 frame -> Warming DDR4 RAM RAG KV index -> Verifying AST cosine similarity",
+        "label": "⚡ Reground Memory RAG Index",
+        "default_unit_id": "gpu-inference-worker",
+        "cast_cause_summary": "Sending C2 frame -> Warming memory RAG KV index -> Verifying AST cosine similarity",
         "samples_ms": [180.0, 210.0, 195.0, 225.0, 190.0],
         "timeouts_triggered": 0,
     },
     "spinup_sandbox_service": {
         "ability_id": "spinup_sandbox_service",
         "label": "🛡️ Spin Up Ephemeral Sandbox / Service Warmup",
-        "default_unit_id": "agy-master-sandbox",
+        "default_unit_id": "sandbox-executor",
         "cast_cause_summary": "Dispatching K8s container spec -> Spinning up ephemeral sandbox pod & mounts -> Readiness ACK",
         "samples_ms": [460.0, 520.0, 490.0, 540.0, 490.0],
         "timeouts_triggered": 0,
@@ -1465,7 +1762,7 @@ _NANOMACHINE_ABILITIES_STATE: dict[str, dict[str, Any]] = {
     "harvest_k8s_delta": {
         "ability_id": "harvest_k8s_delta",
         "label": "🛰️ Harvest & Reconcile K8s Delta",
-        "default_unit_id": "agy-ai-orchestrator",
+        "default_unit_id": "swarm-c2-coordinator",
         "cast_cause_summary": "Sending kubectl diff request -> Waiting for ArgoCD/API server response -> Reconciling graph delta",
         "samples_ms": [280.0, 320.0, 305.0, 295.0, 300.0],
         "timeouts_triggered": 0,
@@ -1473,16 +1770,16 @@ _NANOMACHINE_ABILITIES_STATE: dict[str, dict[str, Any]] = {
     "distill_playbook": {
         "ability_id": "distill_playbook",
         "label": "🧬 Distill Frontier Playbook",
-        "default_unit_id": "argon-planner",
-        "cast_cause_summary": "Dispatching trace capsule -> Warming System-2 LLM planner -> Synthesizing deterministic Jev rule",
+        "default_unit_id": "playbook-distiller",
+        "cast_cause_summary": "Dispatching trace capsule -> Warming System-2 LLM planner -> Synthesizing deterministic policy rule",
         "samples_ms": [380.0, 430.0, 410.0, 390.0, 390.0],
         "timeouts_triggered": 0,
     },
     "jev_triage_sweep": {
         "ability_id": "jev_triage_sweep",
-        "label": "🔍 Execute Jev Zero-Trust Triage Sweep",
-        "default_unit_id": "swarm-memory",
-        "cast_cause_summary": "Broadcasting triage query -> Reading ZFS/RAMCache predicate tree -> Returning calibrated leaf proof",
+        "label": "🔍 Execute Zero-Trust Triage Sweep",
+        "default_unit_id": "ramcache-memory-bus",
+        "cast_cause_summary": "Broadcasting triage query -> Reading decision predicate tree -> Returning calibrated leaf proof",
         "samples_ms": [135.0, 160.0, 150.0, 145.0, 160.0],
         "timeouts_triggered": 0,
     },
@@ -1677,6 +1974,12 @@ def render_standalone_browser_html(default_api_base: str = "", dataset: dict[str
     }
     demo_json = json.dumps(script_demo, ensure_ascii=True, separators=(",", ":"))
     safe_api_base = json.dumps(default_api_base)
+    from host_snapshot_contract import parse_allowed_host_origins
+
+    allowed_host_origins = sorted(
+        parse_allowed_host_origins(os.environ.get("OPSCRYER_HOST_ALLOWED_ORIGINS", ""))
+    )
+    host_allowed_origins_json = json.dumps(allowed_host_origins, ensure_ascii=True, separators=(",", ":"))
     html = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -2865,7 +3168,7 @@ __WORKSPACE_LAYOUT_CSS__
       <input id="browser-filter-input" type="text" placeholder="Filter boxes (/)" oninput="runNodeFilter()" style="width:120px;" />
       <button id="filter-runbooks-btn" type="button" onclick="filterRunbooksOnly()" style="border-color:var(--cyan);color:var(--cyan);">📘 Runbooks</button>
       <button onclick="connectAdapter()">Sync</button>
-      <button id='live-poll-toggle-btn' type='button' onclick='toggleLiveMetricsPoll()' style='border-color:var(--green);color:var(--green);' aria-pressed='false'>???? Live Poll: OFF</button>
+      <button id='live-poll-toggle-btn' type='button' onclick='toggleLiveMetricsPoll()' style='border-color:var(--green);color:var(--green);' aria-pressed='false'>📡 Live Poll: OFF</button>
       <button onclick="toggleTacticalDrawer()" style="border-color:var(--purple);color:var(--purple);">🛠️ Tools</button>
     </div>
   </header>
@@ -2947,11 +3250,11 @@ __WORKSPACE_LAYOUT_CSS__
         <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
           <strong style="font-size:0.76rem;color:var(--amber);">🤖 NANOMACHINE SWARM COMMAND &amp; CASTING HUD</strong>
           <select id="nanomachine-unit-select" aria-label="Swarm Target Unit">
-            <option value="nanobot-4gpu">Unit: nanobot-4gpu (4-GPU Inference Worker)</option>
-            <option value="agy-ai-orchestrator">Unit: agy-ai-orchestrator (Swarm C2 Coordinator)</option>
-            <option value="agy-master-sandbox">Unit: agy-master-sandbox (Ephemeral DevContainer)</option>
-            <option value="argon-planner">Unit: argon-planner (System-2 Playbook Distiller)</option>
-            <option value="swarm-memory">Unit: swarm-memory (DDR4 RAMCache &amp; ZFS Bus)</option>
+            <option value="gpu-inference-worker">Unit: gpu-inference-worker (Local GPU Inference Worker)</option>
+            <option value="swarm-c2-coordinator">Unit: swarm-c2-coordinator (Swarm C2 Coordinator)</option>
+            <option value="sandbox-executor">Unit: sandbox-executor (Ephemeral Sandbox Pod)</option>
+            <option value="playbook-distiller">Unit: playbook-distiller (System-2 Playbook Distiller)</option>
+            <option value="ramcache-memory-bus">Unit: ramcache-memory-bus (Memory Cache &amp; Checkpoint Bus)</option>
             <option value="unit-demo-orchestrator">Unit: demo-ai-unit-01 (Autonomous RTS Assistant)</option>
           </select>
           <select id="nanomachine-timeout-mult-select" aria-label="Adaptive Timeout Multiplier">
@@ -3020,7 +3323,7 @@ __WORKSPACE_LAYOUT_CSS__
         </div>
       </div>
       <div class="swarm-c2-grid" id="swarm-c2-cards">
-        <div class="swarm-c2-card"><strong>RAMCache &amp; ZFS Checkpoint</strong><div style="color:var(--muted);">Configure OPSCRYER_SWARM_API_URL to connect headless swarm-memory.</div></div>
+        <div class="swarm-c2-card"><strong>RAMCache &amp; ZFS Checkpoint</strong><div style="color:var(--muted);">Configure OPSCRYER_SWARM_API_URL to connect headless Swarm C2 RAMCache.</div></div>
       </div>
     </section>
 
@@ -3300,7 +3603,7 @@ __WORKSPACE_LAYOUT_DIALOG__
         <span>Session Token / Personal Access Token</span>
         <input id="brain-auth-token-input" type="password" autocomplete="off" placeholder="Paste user-scoped access token..." required="required" style="padding:0.35rem 0.5rem;border-radius:6px;border:1px solid #334155;background:#020617;color:#F8FAFC;font-size:0.74rem;" />
       </label>
-      <div style="font-size:0.69rem;color:var(--muted);">Stored only in this tab's sessionStorage; never shared across users.</div>
+      <div style="font-size:0.69rem;color:var(--muted);">Held strictly in page memory for this tab; never persisted to sessionStorage or localStorage.</div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;margin-top:0.2rem;">
         <button type="button" onclick="clearBrainDelegatedAuth()" style="border-color:var(--amber);color:var(--amber);">Sign Out All</button>
         <div style="display:flex;gap:0.35rem;">
@@ -3328,19 +3631,41 @@ __WORKSPACE_LAYOUT_DIALOG__
   <script>
     const STANDALONE_DEMO_DATASET = __DEMO_JSON__;
     const DEFAULT_API_BASE = __DEFAULT_API_BASE__;
+    const SERVER_HOST_ALLOWED_ORIGINS = __HOST_ALLOWED_ORIGINS__;
+    if (typeof window !== 'undefined' && window) {
+      const existingAllowed = Array.isArray(window.__OPSCRYER_HOST_ALLOWED_ORIGINS__) ? window.__OPSCRYER_HOST_ALLOWED_ORIGINS__ : [];
+      window.__OPSCRYER_HOST_ALLOWED_ORIGINS__ = Array.from(new Set(SERVER_HOST_ALLOWED_ORIGINS.concat(existingAllowed)));
+    }
     const ARCHETYPE_MAP = STANDALONE_DEMO_DATASET.object_archetypes || {};
     const DEFAULT_CURRENCIES = STANDALONE_DEMO_DATASET.rts_currencies || [];
     const $ = id => document.getElementById(id);
     const mk = t => document.createElement(t);
     const nowMs = () => (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    function normalizeSameOriginApiBase(raw) {
+      const trimmed = String(raw || '').trim();
+      if (!trimmed) return '';
+      try {
+        const curOrigin = (typeof window !== 'undefined' && window.location && window.location.origin) ? String(window.location.origin) : '';
+        if (!curOrigin || curOrigin === 'null') return '';
+        const parsed = new URL(trimmed, curOrigin);
+        /* Reject any cross-origin, non-http(s), or credential-bearing ?api= override to prevent token exfiltration. */
+        if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.origin !== curOrigin || parsed.username || parsed.password) {
+          return '';
+        }
+        const cleanPath = (parsed.pathname || '').replace(/\/+$/, '');
+        return parsed.origin + (cleanPath === '/' ? '' : cleanPath);
+      } catch (_e) {
+        return '';
+      }
+    }
 
     const SUBSYSTEM_LAYER_NODES = [
-      {id: 'swarm-nanomachine-fleet', label: 'Nanomachine Swarm Fleet (6 Autonomous AI Units • Non-Blocking Ability Casting)', kind: 'ai_agent_unit', domain: 'ai_agents', summary: 'Clickable higher-level Nanomachine Swarm command enclave with rolling average (μ) casting time, standard deviation (σ), adaptive multiple-of-average timeouts, and σ-sized backoffs.', primary_url: '/tactical-deck', drilldown_children: ['unit-demo-orchestrator', 'swarm-unit-nanobot-4gpu', 'swarm-unit-agy-orchestrator', 'swarm-unit-master-sandbox', 'swarm-unit-argon-planner', 'swarm-unit-swarm-memory']},
-      {id: 'swarm-unit-nanobot-4gpu', label: 'nanobot-4gpu (4-GPU Inference & DDR4 RAG Worker)', kind: 'ai_agent_unit', domain: 'ai_agents', summary: 'Executes Reground DDR4 RAM RAG (μ≈200ms) and local LLM inference across 4 GPUs.', primary_url: '/capacity', drilldown_children: ['hw-demo-gpu-node']},
-      {id: 'swarm-unit-agy-orchestrator', label: 'agy-ai-orchestrator (Swarm C2 Coordinator)', kind: 'ai_agent_unit', domain: 'ai_agents', summary: 'Coordinates 5 C2 patterns and Harvest & Reconcile K8s Delta (μ≈300ms).', primary_url: '/tactical-deck', drilldown_children: ['deploy-demo-k8s']},
-      {id: 'swarm-unit-master-sandbox', label: 'agy-master-sandbox (Ephemeral DevContainer Pod)', kind: 'ai_agent_unit', domain: 'ai_agents', summary: 'Spins up isolated sandbox containers & mounts (μ≈500ms) with >3μ timeout guard.', primary_url: '/gitops', drilldown_children: ['proc-demo-cicd']},
-      {id: 'swarm-unit-argon-planner', label: 'argon-planner (System-2 Playbook Distiller)', kind: 'ai_agent_unit', domain: 'ai_agents', summary: 'Distills frontier traces into deterministic System-1 Jev rules (μ≈400ms).', primary_url: '/playbooks', drilldown_children: ['kb-db-001']},
-      {id: 'swarm-unit-swarm-memory', label: 'swarm-memory (DDR4 RAMCache & ZFS Write-Behind Bus)', kind: 'ai_agent_unit', domain: 'ai_agents', summary: 'Executes Jev Zero-Trust Triage Sweeps (μ≈150ms) backed by ZFS write-behind.', primary_url: '/storage', drilldown_children: ['kb-stor-007']},
+      {id: 'swarm-nanomachine-fleet', label: 'Nanomachine Swarm Fleet (6 Autonomous AI Units • Non-Blocking Ability Casting)', kind: 'ai_agent_unit', domain: 'ai_agents', summary: 'Clickable higher-level Nanomachine Swarm command enclave with rolling average (μ) casting time, standard deviation (σ), adaptive multiple-of-average timeouts, and σ-sized backoffs.', primary_url: '/tactical-deck', drilldown_children: ['unit-demo-orchestrator', 'swarm-unit-gpu-worker', 'swarm-unit-c2-coordinator', 'swarm-unit-sandbox-executor', 'swarm-unit-playbook-distiller', 'swarm-unit-memory-bus']},
+      {id: 'swarm-unit-gpu-worker', label: 'gpu-inference-worker (Local GPU Inference & Memory RAG Worker)', kind: 'ai_agent_unit', domain: 'ai_agents', summary: 'Executes Reground Memory RAG (μ≈200ms) and local LLM inference across worker GPUs.', primary_url: '/capacity', drilldown_children: ['hw-demo-gpu-node']},
+      {id: 'swarm-unit-c2-coordinator', label: 'swarm-c2-coordinator (Swarm C2 Coordinator)', kind: 'ai_agent_unit', domain: 'ai_agents', summary: 'Coordinates 5 C2 patterns and Harvest & Reconcile K8s Delta (μ≈300ms).', primary_url: '/tactical-deck', drilldown_children: ['deploy-demo-k8s']},
+      {id: 'swarm-unit-sandbox-executor', label: 'sandbox-executor (Ephemeral Sandbox Pod)', kind: 'ai_agent_unit', domain: 'ai_agents', summary: 'Spins up isolated sandbox containers & mounts (μ≈500ms) with >3μ timeout guard.', primary_url: '/gitops', drilldown_children: ['proc-demo-cicd']},
+      {id: 'swarm-unit-playbook-distiller', label: 'playbook-distiller (System-2 Playbook Distiller)', kind: 'ai_agent_unit', domain: 'ai_agents', summary: 'Distills frontier traces into deterministic System-1 policy rules (μ≈400ms).', primary_url: '/playbooks', drilldown_children: ['kb-db-001']},
+      {id: 'swarm-unit-memory-bus', label: 'ramcache-memory-bus (Memory Cache & Checkpoint Bus)', kind: 'ai_agent_unit', domain: 'ai_agents', summary: 'Executes Zero-Trust Triage Sweeps (μ≈150ms) backed by checkpoint persistence.', primary_url: '/storage', drilldown_children: ['kb-stor-007']},
       {id: 'hub-opscryer-portals', label: 'OpsCryer Unified Portals & Tactical Views (21 Portals)', kind: 'company_team', domain: 'company_org', summary: 'Central launch layer for all 21 OpsCryer cockpits, Wave 3 Tactical Security Deck, and OpenAPI/MCP agent interfaces.', primary_url: '/hub', drilldown_children: ['swarm-nanomachine-fleet', 'portal-tactical-deck', 'portal-incidents', 'portal-capacity', 'portal-network', 'portal-gitops', 'portal-secops', 'portal-storage', 'portal-kb-docs', 'portal-games-debug', 'portal-simulator']},
       {id: 'portal-tactical-deck', label: 'Wave 3 Tactical Security, Federation & Flight Recorder Deck', kind: 'engineering_project', domain: 'security_governance', summary: 'Signed k-of-n Shamir Action Cards, 3-Regime Node Federation, OCSF/Sigma Threat Feed, 2-Stage GitOps Promotion, ITSM ChatOps & Flight Recorder.', primary_url: '/tactical-deck', drilldown_children: ['swarm-nanomachine-fleet', 'deploy-demo-k8s', 'hw-demo-gpu-node']},
       {id: 'portal-incidents', label: 'Incident Commander & Blameless PIR Cockpit', kind: 'operational_process', domain: 'processes_workflows', summary: 'Active SEV-1..4 incident triage, blast-radius isolation, and automated post-incident review generation.', primary_url: '/incidents', drilldown_children: ['deploy-demo-k8s']},
@@ -3356,7 +3681,7 @@ __WORKSPACE_LAYOUT_DIALOG__
 
     const SpatialGraphAdapter = {
       mode: 'STANDALONE_MOCK',
-      apiBase: DEFAULT_API_BASE || '',
+      apiBase: normalizeSameOriginApiBase(DEFAULT_API_BASE || ''),
       currentScope: '',
       availableSources: [],
       selectedSources: [],
@@ -3452,9 +3777,13 @@ __WORKSPACE_LAYOUT_DIALOG__
 
       async init() {
         const params = new URLSearchParams((window.location && window.location.search) || '');
-        if (params.get('api')) {
-          this.apiBase = params.get('api').replace(/\/+$/, '');
-          this.mode = 'REMOTE_BACKEND_API';
+        const rawApiParam = params.get('api');
+        if (rawApiParam) {
+          const safeApiBase = normalizeSameOriginApiBase(rawApiParam);
+          if (safeApiBase) {
+            this.apiBase = safeApiBase;
+            this.mode = 'REMOTE_BACKEND_API';
+          }
         } else if (params.get('mode') === 'remote') {
           this.mode = 'REMOTE_BACKEND_API';
         }
@@ -3465,7 +3794,7 @@ __WORKSPACE_LAYOUT_DIALOG__
         $('adapter-select').value = this.mode;
         bindUnifiedNavigationDock();
         await Promise.all([initBrainControls(), initKnowledgeSources(false)]);
-        if (window.location && window.location.hostname && params.get('mode') !== 'mock' && !params.get('api')) {
+        if (window.location && window.location.hostname && params.get('mode') !== 'mock' && !(rawApiParam && this.apiBase)) {
           await loadUnifiedClusterAndSubsystemGraph();
           return;
         }
@@ -4052,8 +4381,8 @@ __WORKSPACE_LAYOUT_DIALOG__
       '/storage': {title: '💾 OpenZFS ZFS & Democratic-CSI Storage Cockpit', api: '/api/v1/storage-cockpit', pageRoute: '/storage', method: 'GET', k8sNode: 'k8s/Namespace//storage-system', fallbackNode: 'portal-storage'},
       '/kb': {title: '📘 Jev Knowledge Explorer & Grounded KB-* Runbooks', api: '/api/v1/kb-explorer', pageRoute: '/kb', method: 'GET', k8sNode: 'portal-kb-docs', fallbackNode: 'k8s/Namespace//dev-envs'},
       '/games': {title: '🎮 Game Server 3-Layer Observability Loop', api: '/api/v1/game-debug-loop', pageRoute: '/games', method: 'GET', k8sNode: 'k8s/Namespace//game-servers', fallbackNode: 'portal-games-debug'},
-      '/models': {title: '🧠 Local LLM Model Copilot & Ollama Router', api: '/api/v1/model-copilot', pageRoute: '/models', method: 'GET', k8sNode: 'swarm-unit-nanobot-4gpu', fallbackNode: 'k8s/Namespace//ai-infra'},
-      '/playbooks': {title: '📜 Executable Runbook Playbooks & Guardrails', api: '/api/v1/playbook-studio', pageRoute: '/playbooks', method: 'GET', k8sNode: 'swarm-unit-argon-planner', fallbackNode: 'k8s/Namespace//dev-envs'},
+      '/models': {title: '🧠 Local LLM Model Copilot & Ollama Router', api: '/api/v1/model-copilot', pageRoute: '/models', method: 'GET', k8sNode: 'swarm-unit-gpu-worker', fallbackNode: 'k8s/Namespace//ai-infra'},
+      '/playbooks': {title: '📜 Executable Runbook Playbooks & Guardrails', api: '/api/v1/playbook-studio', pageRoute: '/playbooks', method: 'GET', k8sNode: 'swarm-unit-playbook-distiller', fallbackNode: 'k8s/Namespace//dev-envs'},
       '/simulator': {title: '🌪️ Chaos GameDay Simulator & Deterministic Flight Replay', api: '/api/v1/gameday-simulator', pageRoute: '/simulator', method: 'GET', k8sNode: 'portal-simulator', fallbackNode: 'cluster-home'},
       '/executive': {title: '🏛️ Executive Command Center & Posture Dossier', api: '/api/v1/executive-summary', pageRoute: '/executive', method: 'GET', k8sNode: 'cluster-home', fallbackNode: 'root-company'},
       '/adapters': {title: '🔌 Environment Adapters & Schema Compatibility Matrix', api: '/api/v1/environment-adapters', pageRoute: '/adapters', method: 'GET', k8sNode: 'cluster-home', fallbackNode: 'root-company'},
@@ -4078,7 +4407,10 @@ __WORKSPACE_LAYOUT_DIALOG__
       const node = SpatialGraphAdapter.getNode(nodeId || SpatialGraphAdapter.currentId);
       if (!node) return;
       const hdr = mk('div');
-      hdr.innerHTML = '<strong style="color:var(--amber);">🎯 Graph Context: ' + SpatialGraphAdapter.formatNodeChipLabel(node) + '</strong>';
+      const hdrStrong = mk('strong');
+      hdrStrong.style.color = 'var(--amber)';
+      hdrStrong.textContent = '🎯 Graph Context: ' + SpatialGraphAdapter.formatNodeChipLabel(node);
+      hdr.appendChild(hdrStrong);
       ctxEl.appendChild(hdr);
       const meta = mk('div');
       meta.style.color = 'var(--muted)';
@@ -4160,7 +4492,13 @@ __WORKSPACE_LAYOUT_DIALOG__
             card.style.padding = '0.4rem 0.55rem';
             const proxyUrl = originPrefix + String(svc.browser_proxy_path || '/api/v1/c2/status');
             const title = mk('div');
-            title.innerHTML = '<strong>' + (svc.reachable_over_k8s_dns ? '🟢 ' : '⚡ ') + String(svc.service_id) + '</strong> <span style="color:var(--amber);">(' + String(svc.latency_ms) + 'ms)</span>';
+            const titleStrong = mk('strong');
+            titleStrong.textContent = (svc.reachable_over_k8s_dns ? '🟢 ' : '⚡ ') + String(svc.service_id);
+            title.appendChild(titleStrong);
+            const titleLat = mk('span');
+            titleLat.style.color = 'var(--amber)';
+            titleLat.textContent = ' (' + String(svc.latency_ms) + 'ms)';
+            title.appendChild(titleLat);
             card.appendChild(title);
             const sub = mk('div');
             sub.style.fontSize = '0.67rem';
@@ -4268,7 +4606,7 @@ __WORKSPACE_LAYOUT_DIALOG__
         }
         if (!hostBase && typeof window !== 'undefined' && window && window.parent && window.parent !== window && typeof document !== 'undefined' && document && document.referrer) {
           const refOrigin = OpsCryerHostSnapshotBridge.normalizeOrigin(new URL(document.referrer).origin);
-          if (refOrigin) hostBase = refOrigin;
+          if (refOrigin && OpsCryerHostSnapshotBridge.isTrustedOrigin(refOrigin)) hostBase = refOrigin;
         }
       } catch (_e) {}
       return hostBase ? (hostBase + safe) : safe;
@@ -4294,7 +4632,37 @@ __WORKSPACE_LAYOUT_DIALOG__
       }
     }
 
-    const BRAIN_DELEGATED_STORAGE_KEY = 'opscryer.brain.delegatedTokens.v1';
+    /* Hold short-lived user-delegated tokens strictly in closure-scoped page memory (never sessionStorage or localStorage). */
+    const _delegatedTokenStore = (() => {
+      const mem = new Map();
+      return {
+        read() {
+          const out = {};
+          mem.forEach((v, k) => { out[k] = v; });
+          return out;
+        },
+        write(tokenMap) {
+          mem.clear();
+          if (tokenMap && typeof tokenMap === 'object') {
+            Object.keys(tokenMap).forEach(k => {
+              const cleanK = String(k || '').trim().toLowerCase();
+              const cleanV = String(tokenMap[k] || '').trim();
+              if (/^[a-z0-9_.-]{1,64}$/.test(cleanK) && cleanV) mem.set(cleanK, cleanV);
+            });
+          }
+        },
+        set(provider, token) {
+          const cleanK = String(provider || '').trim().toLowerCase();
+          const cleanV = String(token || '').trim();
+          if (/^[a-z0-9_.-]{1,64}$/.test(cleanK) && cleanV) mem.set(cleanK, cleanV);
+        },
+        remove(provider) {
+          const cleanK = String(provider || '').trim().toLowerCase();
+          if (cleanK) mem.delete(cleanK);
+        },
+        clear() { mem.clear(); }
+      };
+    })();
 
     function isSafeBrainLoginUrl(raw) {
       const s = String(raw || '').trim();
@@ -4310,42 +4678,16 @@ __WORKSPACE_LAYOUT_DIALOG__
     }
 
     function readBrainDelegatedTokens() {
-      try {
-        if (typeof window === 'undefined' || !window.sessionStorage) return {};
-        const raw = window.sessionStorage.getItem(BRAIN_DELEGATED_STORAGE_KEY);
-        if (!raw) return {};
-        const parsed = JSON.parse(raw);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-        const out = {};
-        Object.keys(parsed).forEach(k => {
-          const cleanK = String(k || '').trim().toLowerCase();
-          const cleanV = String(parsed[k] || '').trim();
-          if (/^[a-z0-9_.-]{1,64}$/.test(cleanK) && cleanV) out[cleanK] = cleanV;
-        });
-        return out;
-      } catch (_err) {
-        return {};
-      }
+      return _delegatedTokenStore.read();
     }
 
     function writeBrainDelegatedTokens(tokenMap) {
-      try {
-        if (typeof window === 'undefined' || !window.sessionStorage) return;
-        const clean = {};
-        if (tokenMap && typeof tokenMap === 'object') {
-          Object.keys(tokenMap).forEach(k => {
-            const cleanK = String(k || '').trim().toLowerCase();
-            const cleanV = String(tokenMap[k] || '').trim();
-            if (/^[a-z0-9_.-]{1,64}$/.test(cleanK) && cleanV) clean[cleanK] = cleanV;
-          });
-        }
-        if (Object.keys(clean).length === 0) window.sessionStorage.removeItem(BRAIN_DELEGATED_STORAGE_KEY);
-        else window.sessionStorage.setItem(BRAIN_DELEGATED_STORAGE_KEY, JSON.stringify(clean));
-      } catch (_err) {
-      }
+      _delegatedTokenStore.write(tokenMap);
     }
 
-    function buildBrainAuthHeaders() {
+    function buildBrainAuthHeaders(targetApiBase) {
+      const base = targetApiBase !== undefined ? String(targetApiBase || '') : String((SpatialGraphAdapter && SpatialGraphAdapter.apiBase) || '');
+      if (base && !normalizeSameOriginApiBase(base)) return {};
       const toks = readBrainDelegatedTokens();
       const keys = Object.keys(toks);
       if (!keys.length) return {};
@@ -4484,18 +4826,16 @@ __WORKSPACE_LAYOUT_DIALOG__
       window.addEventListener('message', ev => {
         if (!ev || !isTrustedDelegatedAuthOrigin(String(ev.origin || ''))) return;
         const isSameOrigin = Boolean(window.location && ev.origin === window.location.origin);
-        /* Cross-origin delegated tokens are accepted strictly from window.parent (never sibling/popup frames). */
-        if (!isSameOrigin && window.parent && ev.source && ev.source !== window.parent) return;
+        /* Cross-origin delegated tokens MUST arrive strictly from window.parent inside an embedded iframe (never null/falsy/sibling source). */
+        if (!isSameOrigin && (!window.parent || window.parent === window || !ev.source || ev.source !== window.parent)) return;
         const d = ev.data;
         if (!d || typeof d !== 'object') return;
         if (d.type === 'opscryer:clearDelegatedToken') {
           const clearProv = String(d.provider || '').trim().toLowerCase();
           if (clearProv && /^[a-z0-9_.-]{1,64}$/.test(clearProv)) {
-            const cur = readBrainDelegatedTokens();
-            delete cur[clearProv];
-            writeBrainDelegatedTokens(cur);
+            _delegatedTokenStore.remove(clearProv);
           } else {
-            writeBrainDelegatedTokens({});
+            _delegatedTokenStore.clear();
           }
           refreshGraphAfterAuthChange();
           return;
@@ -4504,9 +4844,12 @@ __WORKSPACE_LAYOUT_DIALOG__
         const prov = String(d.provider || '').trim().toLowerCase();
         const tok = String(d.token || '').trim();
         if (!/^[a-z0-9_.-]{1,64}$/.test(prov) || !tok) return;
-        const cur = readBrainDelegatedTokens();
-        cur[prov] = tok;
-        writeBrainDelegatedTokens(cur);
+        _delegatedTokenStore.set(prov, tok);
+        if (ev.source && typeof ev.source.postMessage === 'function') {
+          try {
+            ev.source.postMessage({type: 'opscryer:delegatedTokenAck', provider: prov, accepted: true}, ev.origin);
+          } catch (_e) {}
+        }
         refreshGraphAfterAuthChange();
       });
     }
@@ -4697,7 +5040,8 @@ __WORKSPACE_LAYOUT_DIALOG__
         if (Array.isArray(scopes) && scopes.length > 0) {
           const scopeSel = $('brain-scope-select');
           if (scopeSel) {
-            scopeSel.innerHTML = '';
+            if (typeof scopeSel.replaceChildren === 'function') scopeSel.replaceChildren();
+            else scopeSel.textContent = '';
             scopes.forEach(s => {
               const opt = document.createElement('option');
               const sid = typeof s === 'string' ? s : (s.id || s.scope_id || '');
@@ -4894,12 +5238,12 @@ __WORKSPACE_LAYOUT_DIALOG__
       if (injectSubsystemDemo) {
         SUBSYSTEM_LAYER_NODES.forEach(sn => existingIds.add(sn.id));
         const realNsLinkMap = {
-          'swarm-nanomachine-fleet': ['swarm-unit-nanobot-4gpu', 'swarm-unit-agy-orchestrator', 'swarm-unit-master-sandbox', 'swarm-unit-argon-planner', 'swarm-unit-swarm-memory', 'k8s/Namespace//dev-envs', 'k8s/Namespace//ai-infra'],
-          'swarm-unit-nanobot-4gpu': ['k8s/Node//nodegamma03', 'k8s/Node//nodebeta02', 'k8s/Namespace//ai-infra', 'k8s/Namespace//dev-envs'],
-          'swarm-unit-agy-orchestrator': ['k8s/Deployment/dev-envs/agy-ai-orchestrator', 'k8s/Deployment/dev-envs/opscryer-suite-dev', 'k8s/Namespace//dev-envs'],
-          'swarm-unit-master-sandbox': ['k8s/Deployment/dev-envs/agy-master-sandbox', 'k8s/Namespace//dev-envs'],
-          'swarm-unit-argon-planner': ['k8s/Deployment/dev-envs/argon-planner', 'kb-gp-002', 'kb-db-001', 'k8s/Namespace//dev-envs'],
-          'swarm-unit-swarm-memory': ['k8s/Deployment/dev-envs/swarm-memory', 'kb-stor-007', 'k8s/Namespace//dev-envs', 'k8s/Namespace//storage-system'],
+          'swarm-nanomachine-fleet': ['swarm-unit-gpu-worker', 'swarm-unit-c2-coordinator', 'swarm-unit-sandbox-executor', 'swarm-unit-playbook-distiller', 'swarm-unit-memory-bus', 'k8s/Namespace//dev-envs', 'k8s/Namespace//ai-infra'],
+          'swarm-unit-gpu-worker': ['k8s/Node//nodegamma03', 'k8s/Node//nodebeta02', 'k8s/Namespace//ai-infra', 'k8s/Namespace//dev-envs'],
+          'swarm-unit-c2-coordinator': ['k8s/Namespace//dev-envs'],
+          'swarm-unit-sandbox-executor': ['k8s/Namespace//dev-envs'],
+          'swarm-unit-playbook-distiller': ['kb-gp-002', 'kb-db-001', 'k8s/Namespace//dev-envs'],
+          'swarm-unit-memory-bus': ['kb-stor-007', 'k8s/Namespace//dev-envs', 'k8s/Namespace//storage-system'],
           'portal-tactical-deck': ['swarm-nanomachine-fleet', 'k8s/Namespace//security', 'k8s/Namespace//dev-envs', 'kb-sec-004'],
           'portal-incidents': ['k8s/Namespace//monitoring', 'kb-obs-005'],
           'portal-capacity': ['k8s/Node//nodegamma03', 'k8s/Node//nodebeta02', 'k8s/Node//nodealpha01', 'k8s/Namespace//ai-infra', 'k8s/Namespace//gpu-operator'],
@@ -4971,11 +5315,11 @@ __WORKSPACE_LAYOUT_DIALOG__
     }
 
     const NANOMACHINE_ABILITY_STATS = {
-      reground_ram_rag: {label: '⚡ Reground DDR4 RAM RAG', unit: 'nanobot-4gpu', samples: [180, 210, 195, 225, 190], attempt: 1, cause: 'Sending C2 frame -> Warming DDR4 RAM RAG KV index -> Verifying AST cosine similarity'},
-      spinup_sandbox_service: {label: '🛡️ Spin Up Ephemeral Sandbox / Service Warmup', unit: 'agy-master-sandbox', samples: [460, 520, 490, 540, 490], attempt: 1, cause: 'Dispatching K8s container spec -> Spinning up ephemeral sandbox pod & mounts -> Readiness ACK'},
-      harvest_k8s_delta: {label: '🛰️ Harvest & Reconcile K8s Delta', unit: 'agy-ai-orchestrator', samples: [280, 320, 305, 295, 300], attempt: 1, cause: 'Sending kubectl diff request -> Waiting for ArgoCD/API server response -> Reconciling graph delta'},
-      distill_playbook: {label: '🧬 Distill Frontier Playbook', unit: 'argon-planner', samples: [380, 430, 410, 390, 390], attempt: 1, cause: 'Dispatching trace capsule -> Warming System-2 LLM planner -> Synthesizing deterministic Jev rule'},
-      jev_triage_sweep: {label: '🔍 Execute Jev Zero-Trust Triage Sweep', unit: 'swarm-memory', samples: [135, 160, 150, 145, 160], attempt: 1, cause: 'Broadcasting triage query -> Reading ZFS/RAMCache predicate tree -> Returning calibrated leaf proof'}
+      reground_ram_rag: {label: '⚡ Reground Memory RAG Index', unit: 'gpu-inference-worker', samples: [180, 210, 195, 225, 190], attempt: 1, cause: 'Sending C2 frame -> Warming memory RAG KV index -> Verifying AST cosine similarity'},
+      spinup_sandbox_service: {label: '🛡️ Spin Up Ephemeral Sandbox / Service Warmup', unit: 'sandbox-executor', samples: [460, 520, 490, 540, 490], attempt: 1, cause: 'Dispatching K8s container spec -> Spinning up ephemeral sandbox pod & mounts -> Readiness ACK'},
+      harvest_k8s_delta: {label: '🛰️ Harvest & Reconcile K8s Delta', unit: 'swarm-c2-coordinator', samples: [280, 320, 305, 295, 300], attempt: 1, cause: 'Sending kubectl diff request -> Waiting for ArgoCD/API server response -> Reconciling graph delta'},
+      distill_playbook: {label: '🧬 Distill Frontier Playbook', unit: 'playbook-distiller', samples: [380, 430, 410, 390, 390], attempt: 1, cause: 'Dispatching trace capsule -> Warming System-2 LLM planner -> Synthesizing deterministic policy rule'},
+      jev_triage_sweep: {label: '🔍 Execute Zero-Trust Triage Sweep', unit: 'ramcache-memory-bus', samples: [135, 160, 150, 145, 160], attempt: 1, cause: 'Broadcasting triage query -> Reading decision predicate tree -> Returning calibrated leaf proof'}
     };
     let nanomachineCastTimer = null;
 
@@ -5004,6 +5348,7 @@ __WORKSPACE_LAYOUT_DIALOG__
           existingIds.add(sn.id);
         }
       });
+      const byId = new Map(baseNodes.map(n => [String(n.id), n]));
       const explicitRootId = SpatialGraphAdapter.catalog && SpatialGraphAdapter.catalog.root_node_id ? String(SpatialGraphAdapter.catalog.root_node_id) : '';
       const rootNode = (explicitRootId && byId.get(explicitRootId)) || baseNodes.find(n => n.id === 'cluster-home') || baseNodes.find(n => n.id === 'root-company') || baseNodes[0];
       if (rootNode && !rootNode.drilldown_children.includes('swarm-nanomachine-fleet')) {
@@ -5202,13 +5547,13 @@ __WORKSPACE_LAYOUT_DIALOG__
       if (liveMetricsPollInterval !== null) {
         clearInterval(liveMetricsPollInterval);
         liveMetricsPollInterval = null;
-        button.textContent = '???? Live Poll: OFF';
+        button.textContent = '📡 Live Poll: OFF';
         if (button.setAttribute) button.setAttribute('aria-pressed', 'false');
         $('adapter-mode-badge').textContent = 'SNAPSHOT_CACHE';
         $('live-metrics-status').textContent = 'Telemetry: Live Poll OFF - retaining last displayed metrics';
         return;
       }
-      button.textContent = '???? Live Poll: ON';
+      button.textContent = '🔴 Live Poll: ON';
       if (button.setAttribute) button.setAttribute('aria-pressed', 'true');
       $('live-metrics-status').textContent = 'Telemetry: polling live cluster...';
       liveMetricsPollInterval = setInterval(refreshLiveMetricsNow, 10000);
@@ -5288,7 +5633,8 @@ __WORKSPACE_LAYOUT_DIALOG__
     }
     async function connectAdapter() {
       SpatialGraphAdapter.mode = $('adapter-select').value;
-      SpatialGraphAdapter.apiBase = $('backend-api-input').value.trim().replace(/\/+$/, '');
+      SpatialGraphAdapter.apiBase = normalizeSameOriginApiBase($('backend-api-input').value.trim());
+      $('backend-api-input').value = SpatialGraphAdapter.apiBase;
       SpatialGraphAdapter.historyStack = [];
       SpatialGraphAdapter.currentId = null;
       await SpatialGraphAdapter.loadCatalog();
@@ -5926,7 +6272,7 @@ __WORKSPACE_LAYOUT_JS__
       if (matchesEl && matchesEl.replaceChildren) matchesEl.replaceChildren();
       const apiBase = (SpatialGraphAdapter && SpatialGraphAdapter.apiBase) ? SpatialGraphAdapter.apiBase : (DEFAULT_API_BASE || '');
       try {
-        const reqHeaders = typeof buildBrainAuthHeaders === 'function' ? buildBrainAuthHeaders() : {};
+        const reqHeaders = typeof buildBrainAuthHeaders === 'function' ? buildBrainAuthHeaders(apiBase) : {};
         const res = await fetch((apiBase || '') + '/api/v1/live-cluster-ask?q=' + encodeURIComponent(q), {cache: 'no-store', headers: reqHeaders});
         const data = await res.json();
         if (!res.ok) {
@@ -5978,16 +6324,19 @@ __WORKSPACE_LAYOUT_JS__
         const links = (cfg && cfg.integrations && Array.isArray(cfg.integrations.nav_links)) ? cfg.integrations.nav_links : [];
         const strip = $('swarm-c2-links-strip');
         if (strip && links.length && typeof strip.replaceChildren === 'function') {
-          const nodes = links.map(item => {
+          const nodes = [];
+          links.forEach(item => {
+            const safeHref = resolveSafeNodeUrl(item && item.href);
+            if (!safeHref) return;
             const a = mk('a');
-            a.href = String(item.href || '/');
-            a.textContent = String(item.label || 'Link');
-            if (a.href.indexOf('http://') === 0 || a.href.indexOf('https://') === 0) {
+            a.href = safeHref;
+            a.textContent = String((item && item.label) || 'Link');
+            if (safeHref.indexOf('http://') === 0 || safeHref.indexOf('https://') === 0) {
               a.target = '_blank';
               a.rel = 'noopener noreferrer';
             }
             a.style.cssText = 'color:var(--cyan);font-size:0.7rem;text-decoration:none;border:1px solid #334155;border-radius:6px;padding:0.15rem 0.45rem;background:#0F172A;';
-            return a;
+            nodes.push(a);
           });
           strip.replaceChildren(...nodes);
         }
@@ -6295,15 +6644,7 @@ __WORKSPACE_LAYOUT_JS__
           if (window.__OPSCRYER_CONFIG__ && typeof window.__OPSCRYER_CONFIG__ === 'object') {
             addRaw(window.__OPSCRYER_CONFIG__.hostAllowedOrigins);
           }
-          try {
-            const search = (window.location && window.location.search) || '';
-            if (search && typeof URLSearchParams === 'function') {
-              const params = new URLSearchParams(search);
-              ['hostOrigin', 'host_origin', 'hostOrigins', 'host_origins'].forEach(k => {
-                params.getAll(k).forEach(addRaw);
-              });
-            }
-          } catch (_e) {}
+          /* Never trust ?hostOrigin* URL query parameters; trusted origins come strictly from server env injection. */
         }
         return Array.from(out);
       },
@@ -6468,6 +6809,9 @@ __WORKSPACE_LAYOUT_JS__
         if (!event || typeof event !== 'object' || !this._isPlainObject(event.data)) return false;
         if (event.data.type !== this.MESSAGE_TYPE) return false;
         if (!this.isTrustedOrigin(String(event.origin || ''))) return false;
+        const isSameOrigin = Boolean(typeof window !== 'undefined' && window && window.location && event.origin === window.location.origin);
+        /* Cross-origin host snapshots MUST arrive strictly from window.parent inside an embedded iframe. */
+        if (!isSameOrigin && (typeof window === 'undefined' || !window || !window.parent || window.parent === window || !event.source || event.source !== window.parent)) return false;
         const snapshot = this.validateAndSanitize(event.data);
         if (!snapshot) return false;
         if (typeof window !== 'undefined' && window) {
@@ -6495,11 +6839,16 @@ __WORKSPACE_LAYOUT_JS__
         }
         const explicitOrigins = this._collectConfiguredOrigins(false);
         if (explicitOrigins.length > 0 && window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
-          const readyPayload = {type: this.READY_MESSAGE_TYPE, version: this.CONTRACT_VERSION};
+          const readyPayloads = [
+            {type: this.READY_MESSAGE_TYPE, version: this.CONTRACT_VERSION},
+            {type: 'opscryer:ready', version: this.CONTRACT_VERSION}
+          ];
           explicitOrigins.forEach(targetOrigin => {
-            try {
-              window.parent.postMessage(readyPayload, targetOrigin);
-            } catch (_e) {}
+            readyPayloads.forEach(readyPayload => {
+              try {
+                window.parent.postMessage(readyPayload, targetOrigin);
+              } catch (_e) {}
+            });
           });
         }
       }
@@ -6558,7 +6907,11 @@ __WORKSPACE_LAYOUT_JS__
     s_end = html.index("</script>")
     compact_js = " ".join(line.strip() for line in html[s_start:s_end].splitlines() if line.strip())
     html = html[:s_start] + compact_js + html[s_end:]
-    return html.replace("__DEMO_JSON__", demo_json.replace("</", "<\\/")).replace("__DEFAULT_API_BASE__", safe_api_base.replace("</", "<\\/"))
+    return (
+        html.replace("__DEMO_JSON__", demo_json.replace("</", "<\\/"))
+        .replace("__DEFAULT_API_BASE__", safe_api_base.replace("</", "<\\/"))
+        .replace("__HOST_ALLOWED_ORIGINS__", host_allowed_origins_json.replace("</", "<\\/"))
+    )
 
 
 def export_standalone_browser_bundle(output_dir: Path, default_api_base: str = "") -> dict[str, Any]:
@@ -6892,8 +7245,24 @@ def _build_frontend_handler(default_api_base: str = "",
     gameday-simulator accepts an optional scenario ID for an offline simulation.
     OSCAL returns the unassessed posture report, not execution evidence.
     """
-    html_bytes = render_standalone_browser_html(default_api_base=default_api_base).encode("utf-8")
+    _html_cache: dict[str, bytes] = {
+        os.environ.get("OPSCRYER_HOST_ALLOWED_ORIGINS", ""): render_standalone_browser_html(
+            default_api_base=default_api_base
+        ).encode("utf-8")
+    }
+    _html_cache_lock = threading.Lock()
     _gateway_start_time: float = time.time()
+
+    def _get_browser_html_bytes() -> bytes:
+        key = os.environ.get("OPSCRYER_HOST_ALLOWED_ORIGINS", "")
+        with _html_cache_lock:
+            cached = _html_cache.get(key)
+            if cached is None:
+                cached = render_standalone_browser_html(default_api_base=default_api_base).encode("utf-8")
+                if len(_html_cache) >= 8:
+                    _html_cache.clear()
+                _html_cache[key] = cached
+            return cached
 
     class _FrontendHandler(http.server.BaseHTTPRequestHandler):
         _backend_engine: Any = backend_engine
@@ -6912,16 +7281,25 @@ def _build_frontend_handler(default_api_base: str = "",
 
         @classmethod
         def _get_unified_catalog(cls, *, include_ecosystem: bool) -> dict[str, Any]:
+            mls_rank, mls_comps = _resolve_gateway_mls_clearance()
+            mls_sig = (
+                mls_rank,
+                tuple(mls_comps),
+                os.environ.get("OPSCRYER_VIEWER_RANK", "").strip(),
+                os.environ.get("OPSCRYER_VIEWER_COMPARTMENTS", "").strip(),
+            )
             cache_sig = (
                 "_ON_" if include_ecosystem else "_OFF_",
                 "_TRUTH_" if _is_truth_mode_enabled() else "_STD_",
                 str(_get_truth_workspace_dir() or ""),
                 _ecosystem_mtime_signature() if include_ecosystem else (),
                 _external_graph_mtime_signature(),
+                mls_sig,
             )
             with cls._engine_lock:
                 if cls._unified_catalog_cache is None or cls._unified_catalog_sig != cache_sig:
-                    cls._unified_catalog_cache = _build_unified_gateway_catalog(include_ecosystem=include_ecosystem)
+                    raw_unified = _build_unified_gateway_catalog(include_ecosystem=include_ecosystem)
+                    cls._unified_catalog_cache = _filter_gateway_catalog_by_mls(raw_unified)
                     cls._unified_catalog_sig = cache_sig
                 return cls._unified_catalog_cache
 
@@ -6934,10 +7312,17 @@ def _build_frontend_handler(default_api_base: str = "",
                     return cls._backend_engine
 
                 overlay_active = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
+                mls_rank, mls_comps = _resolve_gateway_mls_clearance()
                 cache_sig = (
                     "_ON_" if overlay_active else "_OFF_",
+                    "_TRUTH_" if _is_truth_mode_enabled() else "_STD_",
+                    str(_get_truth_workspace_dir() or ""),
                     _ecosystem_mtime_signature() if overlay_active else (),
                     _external_graph_mtime_signature(),
+                    mls_rank,
+                    tuple(mls_comps),
+                    os.environ.get("OPSCRYER_VIEWER_RANK", "").strip(),
+                    os.environ.get("OPSCRYER_VIEWER_COMPARTMENTS", "").strip(),
                 )
                 if cls._backend_engine is None or cls._ecosystem_mtime_sig != cache_sig:
                     unified = cls._get_unified_catalog(include_ecosystem=overlay_active)
@@ -7043,18 +7428,34 @@ def _build_frontend_handler(default_api_base: str = "",
                 "config_loaded": config_loaded,
             }
 
-        def _send_frame_headers(self) -> None:
-            csp = _resolve_frame_ancestors_csp()
-            if csp:
-                self.send_header("Content-Security-Policy", csp)
-            else:
+        def _send_frame_headers(self, *, is_html: bool = False, html_body: bytes | None = None) -> None:
+            csp, has_custom_frame_ancestors = _build_content_security_policy(
+                is_html=is_html,
+                html_body=html_body,
+            )
+            self.send_header("Content-Security-Policy", csp)
+            if not has_custom_frame_ancestors:
                 self.send_header("X-Frame-Options", "DENY")
 
         def _send_json(self, status: int, payload: dict[str, Any]) -> None:
-            self._send_bytes(status, json.dumps(payload).encode("utf-8"),
-                             "application/json; charset=utf-8")
+            self._send_bytes(
+                status,
+                json.dumps(payload).encode("utf-8"),
+                "application/json; charset=utf-8",
+                extra_headers={
+                    "Cache-Control": "no-store",
+                    "Vary": "Authorization, X-Brain-Delegated-Tokens",
+                },
+            )
 
-        def _send_bytes(self, status: int, body: bytes, content_type: str) -> None:
+        def _send_bytes(
+            self,
+            status: int,
+            body: bytes,
+            content_type: str,
+            *,
+            extra_headers: Mapping[str, str] | None = None,
+        ) -> None:
             try:
                 from metrics_exporter import record_http_request
                 url = urlsplit(self.path)
@@ -7079,11 +7480,15 @@ def _build_frontend_handler(default_api_base: str = "",
                     "subsystem": "gateway",
                 }
             )
+            is_html = content_type.lower().startswith("text/html")
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("X-Content-Type-Options", "nosniff")
-            self._send_frame_headers()
+            self._send_frame_headers(is_html=is_html, html_body=body if is_html else None)
             self.send_header("Referrer-Policy", "no-referrer")
+            if extra_headers:
+                for hdr_k, hdr_v in extra_headers.items():
+                    self.send_header(hdr_k, hdr_v)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -7321,7 +7726,9 @@ def _build_frontend_handler(default_api_base: str = "",
                     wm_catalog: dict[str, Any] | None = None
                     if brain_url:
                         st_b, brain_payload = _proxy_brain_json_request(
-                            brain_url, "/api/v1/opscryer/graph?live=0"
+                            brain_url,
+                            "/api/v1/opscryer/graph?live=0",
+                            extra_headers=_extract_brain_delegated_headers(self.headers),
                         )
                         if st_b == 200 and isinstance(brain_payload, dict) and isinstance(brain_payload.get("nodes"), list):
                             wm_catalog = brain_payload
@@ -7332,6 +7739,7 @@ def _build_frontend_handler(default_api_base: str = "",
                     if wm_catalog is None:
                         overlay_on = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
                         wm_catalog = deepcopy(self._get_unified_catalog(include_ecosystem=overlay_on))
+                    wm_catalog = _filter_gateway_catalog_by_mls(wm_catalog)
                     self._send_bytes(200, render_world_map_html(catalog=wm_catalog).encode("utf-8"),
                                      "text/html; charset=utf-8")
                     return
@@ -7368,7 +7776,7 @@ def _build_frontend_handler(default_api_base: str = "",
                                      "text/html; charset=utf-8")
                     return
                 if not url.path.startswith("/api/v1/"):
-                    self._send_bytes(200, html_bytes, "text/html; charset=utf-8")
+                    self._send_bytes(200, _get_browser_html_bytes(), "text/html; charset=utf-8")
                     return
                 api_aliases = {
                     "/api/v1/hub": "/api/v1/suite-catalog",
@@ -7930,8 +8338,12 @@ def _build_frontend_handler(default_api_base: str = "",
                 elif url.path == "/api/v1/gameday-simulator":
                     from gameday_simulator import simulate_gameday_scenario
 
-                    payload = simulate_gameday_scenario(
-                        query.get("scenario", ["node_down_nodebeta02"])[0])
+                    scenario_param = query["scenario"][0] if "scenario" in query else None
+                    payload = (
+                        simulate_gameday_scenario(scenario_param)
+                        if scenario_param is not None
+                        else simulate_gameday_scenario()
+                    )
                 elif url.path == "/api/v1/playbook-studio":
                     from playbook_studio import build_playbook_studio_catalog
 
@@ -8009,9 +8421,22 @@ def _build_frontend_handler(default_api_base: str = "",
                             extra_headers=_extract_brain_delegated_headers(self.headers),
                         )
                         if status_code == 200 and isinstance(brain_ask, dict):
-                            self._send_json(200, brain_ask)
+                            self._send_json(200, _filter_gateway_json_payload_by_mls(brain_ask))
                             return
-                    payload = answer_operational_question(question)
+                    overlay_on = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
+                    ext_graph_active = resolve_external_graph_path() is not None
+                    # When an external graph, ecosystem overlay, or truth mode is active, query the MLS-filtered catalog.
+                    if ext_graph_active or overlay_on or _is_truth_mode_enabled():
+                        mls_catalog = deepcopy(self._get_unified_catalog(include_ecosystem=overlay_on))
+                        allowed_ids = {
+                            str(n["id"]) for n in (mls_catalog.get("nodes") or [])
+                            if isinstance(n, dict) and n.get("id")
+                        }
+                        payload = answer_operational_question(question, catalog=mls_catalog)
+                        payload = _filter_gateway_json_payload_by_mls(payload, allowed_node_ids=allowed_ids)
+                    else:
+                        payload = answer_operational_question(question)
+                        payload = _filter_gateway_json_payload_by_mls(payload)
                     if payload.get("airlock_blocked") is True:
                         self._send_json(403, payload)
                         return
@@ -8221,15 +8646,26 @@ def _build_frontend_handler(default_api_base: str = "",
 
                         try:
                             sse_rank, sse_comps = _resolve_gateway_mls_clearance()
+                            sse_buffer = ""
                             for chunk in stream_events_generator(
                                 since_seq=since_seq,
                                 topics=parsed_topics,
                                 max_events=parsed_max_events,
                             ):
-                                if not _is_sse_chunk_permitted_by_mls(chunk, sse_rank, sse_comps):
-                                    continue
-                                self.wfile.write(chunk.encode("utf-8"))
-                                self.wfile.flush()
+                                sse_buffer += str(chunk).replace("\r\n", "\n").replace("\r", "\n")
+                                # Reassemble complete \n\n-delimited SSE events before MLS evaluation.
+                                while "\n\n" in sse_buffer:
+                                    event_block, sse_buffer = sse_buffer.split("\n\n", 1)
+                                    full_event = event_block + "\n\n"
+                                    if not _is_sse_chunk_permitted_by_mls(full_event, sse_rank, sse_comps):
+                                        continue
+                                    self.wfile.write(full_event.encode("utf-8"))
+                                    self.wfile.flush()
+                            if sse_buffer.strip():
+                                trailing_event = sse_buffer if sse_buffer.endswith("\n\n") else (sse_buffer + "\n\n")
+                                if _is_sse_chunk_permitted_by_mls(trailing_event, sse_rank, sse_comps):
+                                    self.wfile.write(trailing_event.encode("utf-8"))
+                                    self.wfile.flush()
                         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                             self.close_connection = True
                     finally:

@@ -49,7 +49,7 @@ class LiveE2ETests(unittest.TestCase):
             details = checks["ask_concierge_chat:" + persona]["details"]
             self.assertEqual(details["persona"], persona)
             self.assertFalse(details["airlock_blocked"])
-        concierge = checks["GET /api/v1/chat-concierge?q=minecraft&persona=household_user"]
+        concierge = checks["GET /api/v1/chat-concierge?q=manifest&persona=household_user"]
         self.assertEqual(concierge["details"]["status_code"], 200)
         advisor = checks["GET /api/v1/live-cluster-ask?q=nodebeta02"]
         self.assertEqual(advisor["details"]["status_code"], 403)
