@@ -518,8 +518,10 @@ class SQLiteInMemoryRAMCacheBackend:
     Relational SQLite In-Memory Database Backend (`sqlite_memory_db`).
 
     Stores records in an in-RAM SQLite database (`:memory:`) with WAL/MEMORY pragmas and
-    indexed columns (`_key`, `agent_id`, `system_id`, `_updated_at_epoch`, `payload_json`),
-    implementing the exact same `RAMCacheDBInterface` as `NoDatabaseDictRAMCacheBackend`.
+    static parameterized tables (`ramcache_tables` and `ramcache_records`) with composite
+    `(table_name, _key)` primary key and indexed columns (`agent_id`, `system_id`,
+    `updated_at_epoch`), implementing the exact same `RAMCacheDBInterface` as
+    `NoDatabaseDictRAMCacheBackend` with zero dynamic SQL string interpolation.
     """
 
     engine_name = "sqlite_memory_db"
@@ -536,8 +538,40 @@ class SQLiteInMemoryRAMCacheBackend:
             self._conn.execute("PRAGMA journal_mode=MEMORY;")
             self._conn.execute("PRAGMA synchronous=OFF;")
             self._conn.execute("PRAGMA temp_store=MEMORY;")
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ramcache_tables (
+                    table_name TEXT PRIMARY KEY
+                )
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ramcache_records (
+                    table_name TEXT NOT NULL,
+                    _key TEXT NOT NULL,
+                    agent_id TEXT,
+                    system_id TEXT,
+                    updated_at_epoch REAL,
+                    generation INTEGER,
+                    payload_json TEXT NOT NULL,
+                    tokens_json TEXT NOT NULL DEFAULT '[]',
+                    PRIMARY KEY (table_name, _key)
+                )
+                """
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_ramcache_records_table_agent ON ramcache_records(table_name, agent_id)"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_ramcache_records_table_system ON ramcache_records(table_name, system_id)"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_ramcache_records_table_updated ON ramcache_records(table_name, updated_at_epoch DESC)"
+            )
             for tbl in STANDARD_RAMCACHE_TABLES:
                 self._ensure_table_sql(tbl)
+            self._conn.commit()
 
     def _sanitize_table_ident(self, table: str) -> str:
         clean = re.sub(r"[^a-zA-Z0-9_]", "_", str(table))
@@ -548,20 +582,9 @@ class SQLiteInMemoryRAMCacheBackend:
     def _ensure_table_sql(self, table: str) -> str:
         tbl = self._sanitize_table_ident(table)
         self._conn.execute(
-            f"""
-            CREATE TABLE IF NOT EXISTS {tbl} (
-                _key TEXT PRIMARY KEY,
-                agent_id TEXT,
-                system_id TEXT,
-                updated_at_epoch REAL,
-                generation INTEGER,
-                payload_json TEXT NOT NULL,
-                tokens_json TEXT NOT NULL DEFAULT '[]'
-            )
-            """
+            "INSERT OR IGNORE INTO ramcache_tables (table_name) VALUES (?)",
+            (tbl,),
         )
-        self._conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{tbl}_agent ON {tbl}(agent_id)")
-        self._conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{tbl}_system ON {tbl}(system_id)")
         return tbl
 
     def upsert(self, table: str, key: str, record: dict[str, Any]) -> dict[str, Any]:
@@ -580,10 +603,12 @@ class SQLiteInMemoryRAMCacheBackend:
             payload_str = json.dumps(stored, sort_keys=True, default=str)
             tokens_str = json.dumps(sorted(set(_tokenize_for_index(payload_str))))
             self._conn.execute(
-                f"""
-                INSERT INTO {tbl} (_key, agent_id, system_id, updated_at_epoch, generation, payload_json, tokens_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(_key) DO UPDATE SET
+                """
+                INSERT INTO ramcache_records (
+                    table_name, _key, agent_id, system_id, updated_at_epoch, generation, payload_json, tokens_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(table_name, _key) DO UPDATE SET
                     agent_id=excluded.agent_id,
                     system_id=excluded.system_id,
                     updated_at_epoch=excluded.updated_at_epoch,
@@ -592,6 +617,7 @@ class SQLiteInMemoryRAMCacheBackend:
                     tokens_json=excluded.tokens_json
                 """,
                 (
+                    tbl,
                     str(key),
                     str(stored.get("agent_id", "")),
                     str(stored.get("system_id", "")),
@@ -607,7 +633,10 @@ class SQLiteInMemoryRAMCacheBackend:
     def get(self, table: str, key: str) -> dict[str, Any] | None:
         with self._lock:
             tbl = self._ensure_table_sql(table)
-            cur = self._conn.execute(f"SELECT payload_json FROM {tbl} WHERE _key = ?", (str(key),))
+            cur = self._conn.execute(
+                "SELECT payload_json FROM ramcache_records WHERE table_name = ? AND _key = ?",
+                (tbl, str(key)),
+            )
             row = cur.fetchone()
             return json.loads(row["payload_json"]) if row else None
 
@@ -621,7 +650,10 @@ class SQLiteInMemoryRAMCacheBackend:
     ) -> list[dict[str, Any]]:
         with self._lock:
             tbl = self._ensure_table_sql(table)
-            cur = self._conn.execute(f"SELECT payload_json FROM {tbl} ORDER BY updated_at_epoch DESC")
+            cur = self._conn.execute(
+                "SELECT payload_json FROM ramcache_records WHERE table_name = ? ORDER BY updated_at_epoch DESC",
+                (tbl,),
+            )
             rows = [json.loads(r["payload_json"]) for r in cur.fetchall()]
             matched = [r for r in rows if _matches_where_clause(r, where)]
             sort_field = order_by or "_updated_at_epoch"
@@ -631,7 +663,10 @@ class SQLiteInMemoryRAMCacheBackend:
     def delete(self, table: str, key: str) -> bool:
         with self._lock:
             tbl = self._ensure_table_sql(table)
-            cur = self._conn.execute(f"DELETE FROM {tbl} WHERE _key = ?", (str(key),))
+            cur = self._conn.execute(
+                "DELETE FROM ramcache_records WHERE table_name = ? AND _key = ?",
+                (tbl, str(key)),
+            )
             self._conn.commit()
             if cur.rowcount > 0:
                 self._generation += 1
@@ -649,7 +684,8 @@ class SQLiteInMemoryRAMCacheBackend:
         with self._lock:
             tbl = self._ensure_table_sql(table)
             cur = self._conn.execute(
-                f"SELECT payload_json, tokens_json FROM {tbl} ORDER BY updated_at_epoch DESC"
+                "SELECT payload_json, tokens_json FROM ramcache_records WHERE table_name = ? ORDER BY updated_at_epoch DESC",
+                (tbl,),
             )
             fetched = [
                 (json.loads(r["payload_json"]), set(json.loads(r["tokens_json"] or "[]")))
@@ -730,12 +766,19 @@ class SQLiteInMemoryRAMCacheBackend:
 
     def export_all_tables(self) -> dict[str, dict[str, dict[str, Any]]]:
         with self._lock:
-            cur = self._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
-            tables = [r["name"] for r in cur.fetchall() if not r["name"].startswith("sqlite_")]
-            dump: dict[str, dict[str, dict[str, Any]]] = {}
-            for tbl in tables:
-                rows = self._conn.execute(f"SELECT _key, payload_json FROM {tbl}").fetchall()
-                dump[tbl] = {r["_key"]: json.loads(r["payload_json"]) for r in rows}
+            tbl_rows = self._conn.execute(
+                "SELECT table_name FROM ramcache_tables ORDER BY table_name"
+            ).fetchall()
+            dump: dict[str, dict[str, dict[str, Any]]] = {
+                r["table_name"]: {} for r in tbl_rows
+            }
+            rows = self._conn.execute(
+                "SELECT table_name, _key, payload_json FROM ramcache_records"
+            ).fetchall()
+            for row in rows:
+                dump.setdefault(row["table_name"], {})[row["_key"]] = json.loads(
+                    row["payload_json"]
+                )
             return dump
 
     def import_all_tables(self, dump: dict[str, dict[str, dict[str, Any]]]) -> int:
@@ -750,10 +793,10 @@ class SQLiteInMemoryRAMCacheBackend:
 
     def replace_all_tables(self, dump: dict[str, dict[str, dict[str, Any]]]) -> int:
         with self._lock:
-            cur = self._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
-            tables = [r["name"] for r in cur.fetchall() if not r["name"].startswith("sqlite_")]
-            for tbl in tables:
-                self._conn.execute(f"DELETE FROM {tbl}")
+            self._conn.execute("DELETE FROM ramcache_records")
+            self._conn.execute("DELETE FROM ramcache_tables")
+            for std_tbl in STANDARD_RAMCACHE_TABLES:
+                self._ensure_table_sql(std_tbl)
             self._conn.commit()
             self._generation = 0
             self._table_generations = {tbl: 0 for tbl in STANDARD_RAMCACHE_TABLES}
