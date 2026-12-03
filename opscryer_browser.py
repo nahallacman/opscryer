@@ -35,6 +35,7 @@ import json
 import math
 import re
 import socketserver
+import stat
 import datetime
 import logging
 import os
@@ -1234,6 +1235,52 @@ def _extract_brain_delegated_headers(req_headers: Any) -> dict[str, str]:
     return extracted
 
 
+_MAX_BRAIN_TOKEN_FILE_BYTES = 16384
+_BRAIN_TOKEN_FILE_CACHE_LOCK = threading.Lock()
+_BRAIN_TOKEN_FILE_CACHE: dict[str, tuple[tuple[int, int, int, str], str]] = {}
+
+
+def _sanitize_bearer_token(raw_value: str) -> str:
+    """Return a stripped single-line Bearer token or empty string if control characters/size are unsafe."""
+    val = str(raw_value or "").strip()
+    # Reject empty strings, CR/LF/NUL header-injection bytes, or oversized tokens (>16 KiB).
+    if not val or any(ch in val for ch in ("\r", "\n", "\x00")) or len(val.encode("utf-8", errors="replace")) > _MAX_BRAIN_TOKEN_FILE_BYTES:
+        return ""
+    return val
+
+
+def _get_brain_api_bearer_token(env: Mapping[str, str] | None = None) -> str:
+    """Resolve Brain API Bearer token from OPSCRYER_BRAIN_API_TOKEN_FILE (hot-reloaded) or OPSCRYER_BRAIN_API_TOKEN.
+
+    Supports Kubernetes projected ServiceAccount tokens (auto-rotated by kubelet via atomic symlink
+    swap), Vault/OpenBao Agent token files, Docker/Podman secrets, systemd LoadCredential, and
+    static environment variables without coupling OpsCryer to Kubernetes APIs.
+    """
+    eff_env = env if env is not None else os.environ
+    token_file_raw = str(eff_env.get("OPSCRYER_BRAIN_API_TOKEN_FILE") or "").strip()
+    if token_file_raw and "\x00" not in token_file_raw:
+        try:
+            st = os.stat(token_file_raw)
+            resolved_path = os.path.realpath(token_file_raw)
+            # Only read bounded regular files (follows kubelet projected ..data symlinks safely).
+            if stat.S_ISREG(st.st_mode) and 0 < st.st_size <= _MAX_BRAIN_TOKEN_FILE_BYTES:
+                sig = (int(st.st_ino), int(st.st_mtime_ns), int(st.st_size), resolved_path)
+                with _BRAIN_TOKEN_FILE_CACHE_LOCK:
+                    cached = _BRAIN_TOKEN_FILE_CACHE.get(token_file_raw)
+                    if cached is not None and cached[0] == sig:
+                        return cached[1]
+                raw_bytes = Path(token_file_raw).read_bytes()
+                if len(raw_bytes) <= _MAX_BRAIN_TOKEN_FILE_BYTES:
+                    clean_tok = _sanitize_bearer_token(raw_bytes.decode("utf-8", errors="strict"))
+                    with _BRAIN_TOKEN_FILE_CACHE_LOCK:
+                        _BRAIN_TOKEN_FILE_CACHE[token_file_raw] = (sig, clean_tok)
+                    if clean_tok:
+                        return clean_tok
+        except (OSError, UnicodeDecodeError):
+            pass
+    return _sanitize_bearer_token(str(eff_env.get("OPSCRYER_BRAIN_API_TOKEN") or ""))
+
+
 def _proxy_brain_json_request(
     brain_url: str,
     path_and_query: str,
@@ -1250,7 +1297,7 @@ def _proxy_brain_json_request(
     headers: dict[str, str] = {"User-Agent": "OpsCryer-Browser/2.0"}
     if body_bytes is not None:
         headers["Content-Type"] = "application/json"
-    token = os.environ.get("OPSCRYER_BRAIN_API_TOKEN", "").strip() if include_brain_token else ""
+    token = _get_brain_api_bearer_token() if include_brain_token else ""
     if token:
         headers["Authorization"] = f"Bearer {token}"
     if extra_headers:
