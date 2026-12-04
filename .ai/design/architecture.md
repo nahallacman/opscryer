@@ -25,3 +25,6 @@ OpsCryer is the **Visual & Gateway Plane** alongside **Central Brain** (Knowledg
 
 ## 5. System-1 Deterministic Core Boundary
 Routing, search, filtering, layout, and policy checks run deterministically offline (`System-1 Decision Tree`), using external TypeSafe System-1 publications strictly as prior-art inspiration rather than hosted model calls.
+
+## 6. Bell-LaPadula Graph Boundary & Vault-Ref Guardrails
+OpsCryer enforces Bell-LaPadula (`No Read-Up` / `No Write-Down`) scope isolation, RFC-3986 remote URL `userinfo@` stripping, and Vault-ref-only secret hygiene (`vault://`, `openbao://`, `gitlab-ci-var://`, `k8s-secret://`) across all spatial graph emitters (`bridge/oss_guardrails.py`, `.ai/design/oss-guardrails-and-mls-boundary.md`, and `docs/ADR-0001-GRAPH-BOUNDARY-AND-SECRET-HYGIENE.md`).

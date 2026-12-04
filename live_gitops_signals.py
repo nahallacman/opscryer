@@ -8,7 +8,13 @@ from pathlib import Path
 import re
 
 import live_currencies
-from telemetry_sanitizer import sanitize_live_home_telemetry_for_demo as sanitize
+from bridge.oss_guardrails import preserve_opaque_refs_across_telemetry_sanitize
+from telemetry_sanitizer import sanitize_live_home_telemetry_for_demo as _telemetry_sanitize
+
+
+def sanitize(payload):
+    """Sanitize catalog signals while stripping RFC-3986 URL userinfo and enforcing Vault-ref hygiene."""
+    return preserve_opaque_refs_across_telemetry_sanitize(payload, _telemetry_sanitize)
 
 
 DEFAULT_CATALOG_PATH = Path(__file__).with_name("live-cluster-sanitized.json")
