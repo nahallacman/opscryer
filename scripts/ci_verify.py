@@ -160,6 +160,17 @@ def main() -> int:
         if not hygiene_report.get("passed"):
             return 1
 
+        from scripts import git_url_credential_guard
+
+        url_guard_report = git_url_credential_guard.run_guard(
+            repo_root=REPO_ROOT,
+            check_git_remotes=True,
+            all_files=True,
+        )
+        print("[CI] git_url_credential_guard:", json.dumps(url_guard_report), flush=True)
+        if not url_guard_report.get("passed"):
+            return 1
+
         import golden_path_gates
 
         cli_report = golden_path_gates.verify_public_cli_entrypoints(REPO_ROOT)

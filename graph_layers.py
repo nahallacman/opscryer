@@ -26,6 +26,11 @@ import re
 import sys
 from typing import Any, Mapping, Sequence
 
+from bridge.oss_guardrails import (
+    sanitize_and_validate_graph_payload,
+    sanitize_rfc3986_url,
+)
+
 GRAPH_LAYERS_SCHEMA_VERSION = "1.0-graph-levels-breakdown"
 
 GRAPH_LEVELS: tuple[dict[str, Any], ...] = (
@@ -376,12 +381,17 @@ def analyze_selection_graph_levels(
     selected_ids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Compute graph-wide and selection-scoped 7-level breakdowns plus tactical status counts."""
+    sanitized_catalog = (
+        sanitize_and_validate_graph_payload(dict(catalog))
+        if isinstance(catalog, Mapping)
+        else {}
+    )
     raw_nodes = [
         dict(n)
-        for n in (catalog.get("nodes") or ())
+        for n in (sanitized_catalog.get("nodes") or ())
         if isinstance(n, Mapping) and n.get("id")
     ]
-    raw_edges = [dict(e) for e in (catalog.get("edges") or ()) if isinstance(e, Mapping)]
+    raw_edges = [dict(e) for e in (sanitized_catalog.get("edges") or ()) if isinstance(e, Mapping)]
     by_id: dict[str, dict[str, Any]] = {str(n["id"]): n for n in raw_nodes}
     outbound, inbound, _ = _build_adjacency(raw_nodes, raw_edges)
 
@@ -502,11 +512,14 @@ def harvest_workspace_truth_graph(
     *,
     project_name: str | None = None,
     max_files: int = 300,
+    remote_url: str | None = None,
+    secret_refs: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Harvest a 100% real 7-level SpatialGraphContract v1 catalog from a local workspace repository.
 
     Inspects actual project manifests, Python/TS modules, real imports/dependencies, ADRs/docs/skills,
     test files, Dockerfiles/K8s manifests, and OpenAPI/contract modules with zero fabricated nodes.
+    Strips RFC-3986 ``userinfo@`` credentials from any remote URL and enforces Vault-ref-only secret hygiene.
     """
     root = Path(workspace_root).resolve()
     if not root.is_dir():
@@ -543,20 +556,25 @@ def harvest_workspace_truth_graph(
             if dst not in ch:
                 ch.append(dst)
 
-    add_node(
-        {
-            "id": root_id,
-            "label": f"Project: {resolved_name}",
-            "kind": "engineering_project",
-            "graph_level": "project",
-            "domain": "company_org",
-            "section": "section_project",
-            "level_index": 0,
-            "summary": f"Live workspace repository harvested from {root.name} across all 7 architectural levels.",
-            "primary_url": f"/{slug}",
-            "status": "nominal",
-        }
-    )
+    root_node_payload: dict[str, Any] = {
+        "id": root_id,
+        "label": f"Project: {resolved_name}",
+        "kind": "engineering_project",
+        "graph_level": "project",
+        "domain": "company_org",
+        "section": "section_project",
+        "level_index": 0,
+        "summary": f"Live workspace repository harvested from {root.name} across all 7 architectural levels.",
+        "primary_url": f"/{slug}",
+        "status": "nominal",
+    }
+    if remote_url is not None:
+        clean_remote = sanitize_rfc3986_url(remote_url)
+        root_node_payload["remote_url"] = clean_remote
+        root_node_payload["control_plane_urls"] = [clean_remote]
+    if secret_refs is not None:
+        root_node_payload["secret_refs"] = list(secret_refs)
+    add_node(root_node_payload)
 
     skip_dirs = {
         ".git", "__pycache__", "node_modules", ".venv", "venv", "dist", "build",
@@ -857,19 +875,21 @@ def harvest_workspace_truth_graph(
         },
     ]
 
-    return {
-        "schema_version": "1.0-separable-spatial-graph-contract",
-        "source": "workspace_truth_harvest",
-        "example": False,
-        "truth_mode": True,
-        "root_node_id": root_id,
-        "node_count": len(nodes),
-        "edge_count": len(edges),
-        "nodes": nodes,
-        "edges": edges,
-        "rts_currencies": currencies,
-        "graph_levels_summary": analysis["global_breakdown"],
-    }
+    return sanitize_and_validate_graph_payload(
+        {
+            "schema_version": "1.0-separable-spatial-graph-contract",
+            "source": "workspace_truth_harvest",
+            "example": False,
+            "truth_mode": True,
+            "root_node_id": root_id,
+            "node_count": len(nodes),
+            "edge_count": len(edges),
+            "nodes": nodes,
+            "edges": edges,
+            "rts_currencies": currencies,
+            "graph_levels_summary": analysis["global_breakdown"],
+        }
+    )
 
 
 def build_graph_layers_js() -> str:
