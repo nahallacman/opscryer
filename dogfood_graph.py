@@ -10,6 +10,11 @@ All people, tickets, MR records, CI records and resource readings are examples.
 
 from copy import deepcopy
 
+from bridge.oss_guardrails import (
+    preserve_opaque_refs_across_telemetry_sanitize,
+    sanitize_and_validate_graph_payload,
+)
+
 
 CONTRACT_VERSION = "1.0-separable-spatial-graph-contract"
 ROOT_ID = "root-company"
@@ -99,19 +104,21 @@ def build_dogfood_zoom_catalog():
             ("open_mrs", "Open MRs", "9 (example)", "production_queue"),
         )
     ]
-    return {"schema_version": CONTRACT_VERSION, "root_id": ROOT_ID, "example": True,
-            "nodes": nodes, "edges": edges, "rts_currencies": currencies,
-            "tickets": [
-                {"id": "DOGFOOD-1", "title": "Verify progressive disclosure",
-                 "assignee_id": "person-demo-maintainer", "status": "open",
-                 "feature_id": "feature-1"},
-                {"id": "DOGFOOD-2", "title": "Check Jev confidence boundary",
-                 "assignee_id": "person-demo-maintainer", "status": "in_progress",
-                 "feature_id": "feature-2"},
-                {"id": "DOGFOOD-3", "title": "Inspect graph contract",
-                 "assignee_id": "person-demo-maintainer", "status": "closed",
-                 "feature_id": "feature-3"},
-            ]}
+    return sanitize_and_validate_graph_payload(
+        {"schema_version": CONTRACT_VERSION, "root_id": ROOT_ID, "example": True,
+         "nodes": nodes, "edges": edges, "rts_currencies": currencies,
+         "tickets": [
+             {"id": "DOGFOOD-1", "title": "Verify progressive disclosure",
+              "assignee_id": "person-demo-maintainer", "status": "open",
+              "feature_id": "feature-1"},
+             {"id": "DOGFOOD-2", "title": "Check Jev confidence boundary",
+              "assignee_id": "person-demo-maintainer", "status": "in_progress",
+              "feature_id": "feature-2"},
+             {"id": "DOGFOOD-3", "title": "Inspect graph contract",
+              "assignee_id": "person-demo-maintainer", "status": "closed",
+              "feature_id": "feature-3"},
+         ]}
+    )
 
 
 def _zoom(level):
@@ -132,7 +139,11 @@ def query_node_at_progressive_zoom(node_id=ROOT_ID, zoom_level=0, catalog=None):
     _zoom(zoom_level)
     if not isinstance(node_id, str) or not node_id:
         raise ValueError("node_id must be a nonempty string")
-    catalog = build_dogfood_zoom_catalog() if catalog is None else catalog
+    catalog = (
+        build_dogfood_zoom_catalog()
+        if catalog is None
+        else sanitize_and_validate_graph_payload(catalog)
+    )
     by_id = {node["id"]: node for node in catalog["nodes"]}
     if node_id not in by_id:
         raise KeyError("Unknown dogfood node")
@@ -153,7 +164,7 @@ def query_node_at_progressive_zoom(node_id=ROOT_ID, zoom_level=0, catalog=None):
         # Field allowlists ensure deep payloads cannot leak through ancestors.
         fields = ["id", "label", "kind", "domain", "summary", "primary_url", "zoom_level"]
         if zoom_level >= 1:
-            fields += ["status", "handle", "team_id", "telemetry"]
+            fields += ["status", "handle", "team_id", "telemetry", "secret_ref", "secret_refs"]
         if zoom_level >= 2:
             fields += ["walkthroughs"]
         if zoom_level >= 3:
@@ -224,7 +235,9 @@ def build_live_verified_dogfood_summary(catalog=None):
         catalog = json.loads(Path(__file__).with_name(
             "live-cluster-sanitized.json").read_text(encoding="utf-8"))
     try:
-        snapshot = sanitize_live_home_telemetry_for_demo(catalog)
+        snapshot = preserve_opaque_refs_across_telemetry_sanitize(
+            catalog, sanitize_live_home_telemetry_for_demo
+        )
         # Check identities after redaction too: two IDs must not collapse.
         build_enriched_live_currencies(snapshot)
         for node in snapshot["nodes"]:
