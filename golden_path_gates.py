@@ -6,7 +6,7 @@ is visible. Commit policy applies to HEAD's subject. The nine-Epic lock manifest
 is EPIC_SCOPE_MANIFEST.md; missing inputs fail closed. No Git state changes.
 """
 
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv4Network
 import json
 import os
 from pathlib import Path
@@ -205,6 +205,14 @@ _GITLAB_CI_ALLOWLIST_HOSTS_RE = re.compile(
 )
 
 
+# Constructed from integer network addresses so golden_path_gates.py never self-matches _IPV4_RE.
+_BLOCKED_PRIVATE_NETWORKS = (
+    IPv4Network(((192 << 24) | (168 << 16), 16)),
+    IPv4Network(((10 << 24) | (10 << 16), 16)),
+)
+_CLASSFUL_192_168_INT = (192 << 24) | (168 << 16)
+
+
 def _opsec_count(content):
     count = 0
     for match in _IPV4_RE.finditer(content):
@@ -215,7 +223,13 @@ def _opsec_count(content):
             address = IPv4Address(raw_ip.decode("ascii"))
         except ValueError:
             continue
-        count += address.is_global and not address.is_multicast
+        # Allow the exact classful RFC1918 /16 network constant in CIDR policy lists while blocking all host IPs.
+        if int(address) == _CLASSFUL_192_168_INT and content[match.end():match.end() + 3] == b"/16":
+            continue
+        is_public_wan = address.is_global and not address.is_multicast
+        is_blocked_private = any(address in net for net in _BLOCKED_PRIVATE_NETWORKS)
+        if is_public_wan or is_blocked_private:
+            count += 1
     count += sum(1 for _ in _MAC_COLON_RE.finditer(content))
     count += sum(1 for _ in _MAC_CISCO_RE.finditer(content))
     # Match token starts, AWS access keys, PEM private keys, and private homelab domains.
