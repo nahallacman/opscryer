@@ -320,7 +320,18 @@ def _query_prometheus_instant(
     req = urllib.request.Request(q_url, headers={"Accept": "application/json", **(headers or {})})
     ca_file = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE") or ""
     ctx = ssl.create_default_context(cafile=ca_file) if (ca_file and os.path.isfile(ca_file)) else ssl.create_default_context()
-    opener = urllib.request.build_opener(_PromNoRedirectHandler(), urllib.request.HTTPSHandler(context=ctx))
+    # Bypass ambient HTTP_PROXY for loopback targets to avoid routing local Prometheus probes through proxies.
+    q_host = (urlsplit(q_url).hostname or "").strip().lower().strip("[]")
+    is_loopback = q_host == "localhost"
+    if not is_loopback:
+        try:
+            is_loopback = ipaddress.ip_address(q_host).is_loopback
+        except ValueError:
+            is_loopback = False
+    handlers: list = [_PromNoRedirectHandler(), urllib.request.HTTPSHandler(context=ctx)]
+    if is_loopback:
+        handlers.insert(0, urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(req, timeout=timeout_s) as resp:
             if getattr(resp, "status", 200) != 200:

@@ -633,6 +633,66 @@ class OpsCryerHydrogenCastSecurityTests(unittest.TestCase):
             self.assertEqual(st_wm, 200)
             self.assertTrue(recorded_worldmap_headers)
             self.assertEqual(recorded_worldmap_headers[-1]["delegated"], '{"gitlab":"wm-tok"}')
+
+            # P1-1: Opt-in strict Origin enforcement blocks omitted Origin/Referer with 403, allows matching Origin.
+            valid_dry_run = b'{"action_type":"restart_node","target_node_id":"nodegamma03","parameters":{"grace_period":15}}'
+            host_origin = f"http://127.0.0.1:{server.server_address[1]}"
+            with patch.dict(os.environ, {"OPSCRYER_REQUIRE_POST_ORIGIN": "1"}, clear=False):
+                st_no_orig, _, _ = _req(
+                    "POST",
+                    "/api/v1/actions/dry-run",
+                    body=valid_dry_run,
+                    headers={"Content-Type": "application/json"},
+                )
+                self.assertEqual(st_no_orig, 403)
+
+                st_ok_orig, _, _ = _req(
+                    "POST",
+                    "/api/v1/actions/dry-run",
+                    body=valid_dry_run,
+                    headers={"Origin": host_origin, "Content-Type": "application/json"},
+                )
+                self.assertEqual(st_ok_orig, 200)
+
+            # P1-1: Optional OPSCRYER_API_TOKEN enforces constant-time Bearer auth with 401 + WWW-Authenticate.
+            secret_tok = "opscryer-p1-1-test-bearer-secret"
+            with patch.dict(
+                os.environ,
+                {"OPSCRYER_API_TOKEN": secret_tok, "OPSCRYER_REQUIRE_POST_ORIGIN": "1"},
+                clear=False,
+            ):
+                st_no_auth, hdrs_no_auth, _ = _req(
+                    "POST",
+                    "/api/v1/actions/dry-run",
+                    body=valid_dry_run,
+                    headers={"Origin": host_origin, "Content-Type": "application/json"},
+                )
+                self.assertEqual(st_no_auth, 401)
+                self.assertEqual(hdrs_no_auth.get("www-authenticate"), 'Bearer realm="opscryer"')
+
+                st_bad_auth, _, _ = _req(
+                    "POST",
+                    "/api/v1/actions/dry-run",
+                    body=valid_dry_run,
+                    headers={
+                        "Origin": host_origin,
+                        "Authorization": "Bearer wrong-token",
+                        "Content-Type": "application/json",
+                    },
+                )
+                self.assertEqual(st_bad_auth, 401)
+
+                # Valid Bearer token permits M2M POST even without Origin under OPSCRYER_REQUIRE_POST_ORIGIN=1.
+                st_good_auth, _, _ = _req(
+                    "POST",
+                    "/api/v1/actions/dry-run",
+                    body=valid_dry_run,
+                    headers={
+                        "Authorization": f"Bearer {secret_tok}",
+                        "Content-Type": "application/json",
+                    },
+                )
+                self.assertEqual(st_good_auth, 200)
         finally:
             server.shutdown()
             server.server_close()
