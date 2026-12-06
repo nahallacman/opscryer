@@ -1,5 +1,15 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Changelog
+
+## 1.3.0 (2026-12-04)
+
+### Features
+
+* **security:** add rfc-3986 url sanitization, vault-ref hygiene, pre-commit, and adrs 8f60391
+* **security:** port upstream opscryer wave a security hardening 8e7a828
+* **sync:** port upstream opscryer-clean v1.4.0 and CI gate fixes aa9244f, closes #2 #3
+
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 
 All notable changes to OpsCryer are documented in this file.
 
