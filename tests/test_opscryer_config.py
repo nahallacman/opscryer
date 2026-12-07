@@ -471,6 +471,105 @@ class TestOpsCryerConfig(unittest.TestCase):
             self.assertEqual(get_config_value("network.timeout_seconds"), 20.0)
             self.assertEqual(get_config_value("timeout"), 20.0)
 
+    def test_yaml_block_sequences_and_flow_lists(self) -> None:
+        """Verify pure-stdlib YAML parser parses block sequences, same-indent sequences, and flow lists."""
+        yaml_content = """
+        ports:
+          - 8080
+          - 8443
+          - -17
+        same_indent_tags:
+        - alpha
+        - true
+        - null
+        - http://127.0.0.1:8088/api/v1
+        inline_list: [a, b, 3, true, "hello, world"]
+        empty_flow: []
+        nested_flow: [[1, 2], [3, 4]]
+        trailing_scalar: done
+        """
+        parsed = parse_simple_yaml(yaml_content)
+        self.assertEqual(parsed["ports"], [8080, 8443, -17])
+        self.assertEqual(parsed["same_indent_tags"], ["alpha", True, None, "http://127.0.0.1:8088/api/v1"])
+        self.assertEqual(parsed["inline_list"], ["a", "b", 3, True, "hello, world"])
+        self.assertEqual(parsed["empty_flow"], [])
+        self.assertEqual(parsed["nested_flow"], [[1, 2], [3, 4]])
+        self.assertEqual(parsed["trailing_scalar"], "done")
+
+    def test_yaml_list_of_dicts_and_nested_collections(self) -> None:
+        """Verify YAML lists of dictionaries and nested dicts/lists inside sequence items."""
+        yaml_content = """
+        services:
+          - name: gateway
+            port: 8088
+            tls: true
+            routes:
+              - /healthz
+              - /api/v1/graph/catalog
+            limits:
+              max_conn: 64
+          - name: worker
+            port: 9090
+            tags: [bg, queue]
+        matrix:
+          -
+            - 1
+            - 2
+          - - 3
+            - 4
+        after_services: ok
+        """
+        parsed = parse_simple_yaml(yaml_content)
+        self.assertEqual(len(parsed["services"]), 2)
+        self.assertEqual(parsed["services"][0]["name"], "gateway")
+        self.assertEqual(parsed["services"][0]["port"], 8088)
+        self.assertIs(parsed["services"][0]["tls"], True)
+        self.assertEqual(parsed["services"][0]["routes"], ["/healthz", "/api/v1/graph/catalog"])
+        self.assertEqual(parsed["services"][0]["limits"], {"max_conn": 64})
+        self.assertEqual(parsed["services"][1]["name"], "worker")
+        self.assertEqual(parsed["services"][1]["port"], 9090)
+        self.assertEqual(parsed["services"][1]["tags"], ["bg", "queue"])
+        self.assertEqual(parsed["matrix"], [[1, 2], [3, 4]])
+        self.assertEqual(parsed["after_services"], "ok")
+
+    def test_yaml_list_secret_redaction(self) -> None:
+        """Verify secrets in YAML-parsed scalar lists, flow lists, and lists of dicts are redacted."""
+        yaml_content = """
+        api_tokens:
+          - tok_live_alpha
+          - tok_live_beta
+        flow_secrets: [sec_one, sec_two]
+        secret_matrix:
+          -
+            - nested_secret_1
+            - nested_secret_2
+        endpoints:
+          - name: primary
+            client_secret: super_secret_value
+            port: 443
+          - name: public
+            port: 80
+        """
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False, encoding="utf-8") as f:
+            f.write(yaml_content)
+            f_path = Path(f.name)
+        try:
+            cfg = load_unified_config(config_path=f_path)
+            self.assertEqual(cfg["api_tokens"], ["tok_live_alpha", "tok_live_beta"])
+            self.assertEqual(cfg["flow_secrets"], ["sec_one", "sec_two"])
+            self.assertEqual(cfg["endpoints"][0]["client_secret"], "super_secret_value")
+
+            sanitized = dump_sanitized_config()
+            self.assertEqual(sanitized["api_tokens"], ["[REDACTED]", "[REDACTED]"])
+            self.assertEqual(sanitized["flow_secrets"], ["[REDACTED]", "[REDACTED]"])
+            self.assertEqual(sanitized["secret_matrix"], [["[REDACTED]", "[REDACTED]"]])
+            self.assertEqual(sanitized["endpoints"][0]["client_secret"], "[REDACTED]")
+            self.assertEqual(sanitized["endpoints"][0]["name"], "primary")
+            self.assertEqual(sanitized["endpoints"][0]["port"], 443)
+            self.assertEqual(sanitized["endpoints"][1]["name"], "public")
+        finally:
+            f_path.unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

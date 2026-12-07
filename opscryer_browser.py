@@ -7543,7 +7543,7 @@ def _build_frontend_handler(default_api_base: str = "",
         ) -> None:
             merged_headers = {
                 "Cache-Control": "no-store",
-                "Vary": "Authorization, X-Brain-Delegated-Tokens",
+                "Vary": "Origin, Authorization, X-Brain-Delegated-Tokens",
             }
             if extra_headers:
                 merged_headers.update(extra_headers)
@@ -7696,8 +7696,12 @@ def _build_frontend_handler(default_api_base: str = "",
 
                     if url.query:
                         raise ValueError("Invalid query parameters")
-                    self._send_bytes(200, render_api_docs_html().encode("utf-8"),
-                                     "text/html; charset=utf-8")
+                    self._send_bytes(
+                        200,
+                        render_api_docs_html().encode("utf-8"),
+                        "text/html; charset=utf-8",
+                        extra_headers={"Cache-Control": "no-store"},
+                    )
                     return
                 if url.path == "/adapters":
                     from environment_adapters import render_adapters_html
@@ -7846,8 +7850,15 @@ def _build_frontend_handler(default_api_base: str = "",
                         overlay_on = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
                         wm_catalog = deepcopy(self._get_unified_catalog(include_ecosystem=overlay_on))
                     wm_catalog = _filter_gateway_catalog_by_mls(wm_catalog)
-                    self._send_bytes(200, render_world_map_html(catalog=wm_catalog).encode("utf-8"),
-                                     "text/html; charset=utf-8")
+                    self._send_bytes(
+                        200,
+                        render_world_map_html(catalog=wm_catalog).encode("utf-8"),
+                        "text/html; charset=utf-8",
+                        extra_headers={
+                            "Cache-Control": "no-store",
+                            "Vary": "Origin, Authorization, X-Brain-Delegated-Tokens",
+                        },
+                    )
                     return
                 if url.path == "/map-2d":
                     from world_map_2d_standalone import render_2d_world_map_html
@@ -7872,8 +7883,15 @@ def _build_frontend_handler(default_api_base: str = "",
                         overlay_on = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
                         wm2d_catalog = deepcopy(self._get_unified_catalog(include_ecosystem=overlay_on))
                     wm2d_catalog = _filter_gateway_catalog_by_mls(wm2d_catalog)
-                    self._send_bytes(200, render_2d_world_map_html(catalog=wm2d_catalog).encode("utf-8"),
-                                     "text/html; charset=utf-8")
+                    self._send_bytes(
+                        200,
+                        render_2d_world_map_html(catalog=wm2d_catalog).encode("utf-8"),
+                        "text/html; charset=utf-8",
+                        extra_headers={
+                            "Cache-Control": "no-store",
+                            "Vary": "Origin, Authorization, X-Brain-Delegated-Tokens",
+                        },
+                    )
                     return
                 if url.path in ("/chat", "/portal") and not url.query:
                     from ticket_chat_portal import render_concierge_chat_html

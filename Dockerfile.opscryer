@@ -6,10 +6,14 @@ FROM ${BASE_IMAGE} AS stage
 
 WORKDIR /stage
 
-# Copy runtime Python modules and prune non-runtime test/demo/showcase scripts so prod layers stay minimal
+# Copy runtime Python modules and prune non-runtime test/demo/showcase scripts so prod layers stay minimal.
+# Note: scale_benchmark.py, chat_walkthrough.py, gameday_simulator.py, jev_calibration_eval.py,
+# gpu_and_household_triage.py, and game_observability_loop.py are retained because opscryer_browser.py
+# and runtime portal modules import them on demand.
 COPY *.py ./
 RUN rm -f \
     test_*.py \
+    test_runner_fast.py \
     demo_rehearsal.py \
     epic_showcase_verifier.py \
     import_work_suite.py \

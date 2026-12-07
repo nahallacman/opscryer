@@ -615,15 +615,23 @@ class OpsCryerHydrogenCastSecurityTests(unittest.TestCase):
             st_no_ct, _, _ = _req("POST", "/api/v1/actions/dry-run", body=payload, headers={})
             self.assertEqual(st_no_ct, 415)
 
-            # JSON responses MUST emit Cache-Control: no-store and Vary: Authorization, X-Brain-Delegated-Tokens
+            # JSON responses MUST emit Cache-Control: no-store and Vary: Origin, Authorization, X-Brain-Delegated-Tokens
             st_json, json_hdrs, _ = _req("GET", "/api/v1/graph/catalog")
             self.assertEqual(st_json, 200)
             self.assertEqual(json_hdrs.get("cache-control"), "no-store")
-            self.assertEqual(json_hdrs.get("vary"), "Authorization, X-Brain-Delegated-Tokens")
+            self.assertEqual(json_hdrs.get("vary"), "Origin, Authorization, X-Brain-Delegated-Tokens")
+
+            # /docs MUST emit Cache-Control: no-store, nosniff, X-Frame-Options: DENY, and Referrer-Policy: no-referrer
+            st_docs, docs_hdrs, _ = _req("GET", "/docs")
+            self.assertEqual(st_docs, 200)
+            self.assertEqual(docs_hdrs.get("cache-control"), "no-store")
+            self.assertEqual(docs_hdrs.get("x-content-type-options"), "nosniff")
+            self.assertEqual(docs_hdrs.get("x-frame-options"), "DENY")
+            self.assertEqual(docs_hdrs.get("referrer-policy"), "no-referrer")
 
             # /world-map forwards delegated auth headers to Brain upstream without letting clients spoof service Bearer auth
             with patch.dict(os.environ, {"OPSCRYER_BRAIN_API_URL": brain_url}, clear=False):
-                st_wm, _, _ = _req(
+                st_wm, wm_hdrs, _ = _req(
                     "GET",
                     "/world-map",
                     headers={
@@ -631,6 +639,8 @@ class OpsCryerHydrogenCastSecurityTests(unittest.TestCase):
                     },
                 )
             self.assertEqual(st_wm, 200)
+            self.assertEqual(wm_hdrs.get("cache-control"), "no-store")
+            self.assertEqual(wm_hdrs.get("vary"), "Origin, Authorization, X-Brain-Delegated-Tokens")
             self.assertTrue(recorded_worldmap_headers)
             self.assertEqual(recorded_worldmap_headers[-1]["delegated"], '{"gitlab":"wm-tok"}')
 
@@ -700,6 +710,21 @@ class OpsCryerHydrogenCastSecurityTests(unittest.TestCase):
             brain_srv.shutdown()
             brain_srv.server_close()
             brain_thread.join(timeout=5)
+
+    def test_dockerfile_retains_runtime_imported_modules(self) -> None:
+        """Verify Dockerfile.opscryer prunes test_runner_fast.py while retaining runtime-imported portal modules."""
+        dockerfile_text = (OPSCRYER_ROOT / "Dockerfile.opscryer").read_text(encoding="utf-8")
+        self.assertIn("test_runner_fast.py", dockerfile_text)
+        rm_section = dockerfile_text.split("RUN rm -f", 1)[1].split("\n\n", 1)[0]
+        for runtime_mod in (
+            "scale_benchmark.py",
+            "chat_walkthrough.py",
+            "gameday_simulator.py",
+            "jev_calibration_eval.py",
+            "gpu_and_household_triage.py",
+            "game_observability_loop.py",
+        ):
+            self.assertNotIn(runtime_mod, rm_section)
 
 
 if __name__ == "__main__":
