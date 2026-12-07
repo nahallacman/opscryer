@@ -123,7 +123,8 @@ class HydrogenPredumpedCastTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(payload["skills_mode"], "predumped_standalone")
             self.assertEqual(payload["brain_checks_performed"], 0)
-            self.assertEqual(payload["model_tier"], "hydrogen")
+            self.assertEqual(payload["model_tier"], "small_local")
+            self.assertEqual(payload["model_name"], "nemotron-mini:4b")
             self.assertTrue(payload["within_token_budget"])
             self.assertLessEqual(payload["estimated_prompt_tokens"], 400)
             self.assertTrue(payload["catalog_context"]["matched"])
@@ -201,7 +202,8 @@ class HydrogenPredumpedCastTests(unittest.TestCase):
                             body = json.loads(resp.read().decode("utf-8"))
                         self.assertEqual(body["skills_mode"], "predumped_standalone")
                         self.assertEqual(body["brain_checks_performed"], 0)
-                        self.assertEqual(body["model_tier"], "hydrogen")
+                        self.assertEqual(body["model_tier"], "small_local")
+                        self.assertEqual(body["model_name"], "nemotron-mini:4b")
                         self.assertEqual(body["target"], "deploy/agy-ai-orchestrator")
 
                     # List configured cast models over HTTP without Brain checks.
@@ -215,16 +217,32 @@ class HydrogenPredumpedCastTests(unittest.TestCase):
                         self.assertEqual(resp.status, 200)
                         catalog_body = json.loads(resp.read().decode("utf-8"))
                     self.assertEqual(catalog_body["brain_checks_performed"], 0)
-                    self.assertEqual(catalog_body["default_tier"], "hydrogen")
+                    self.assertEqual(catalog_body["default_tier"], "small_local")
+                    self.assertEqual(catalog_body["fallback_chain"], ["hydrogen", "small_local", "zero_token_cutoff"])
                     self.assertIn("openai_compatible", catalog_body["supported_providers"])
+                    tiers_by_id = {t["tier_id"]: t for t in catalog_body["tiers"]}
+                    self.assertEqual(tiers_by_id["hydrogen"]["rank"], 85)
+                    self.assertEqual(tiers_by_id["hydrogen"]["provider"], "gemini")
+                    self.assertEqual(tiers_by_id["hydrogen"]["model_name"], "gemini-4-hydrogen")
+                    self.assertEqual(tiers_by_id["hydrogen"]["network_zone_requirements"], "cloud_vertex")
+                    self.assertEqual(tiers_by_id["hydrogen"]["max_prompt_tokens"], 64000)
+                    self.assertEqual(tiers_by_id["hydrogen"]["num_predict"], 4096)
+                    self.assertTrue(tiers_by_id["hydrogen"]["requires_credential"])
+                    self.assertEqual(tiers_by_id["hydrogen"]["credential_env"], "GEMINI_API_KEY")
+                    self.assertEqual(tiers_by_id["small_local"]["rank"], 32)
+                    self.assertEqual(tiers_by_id["small_local"]["provider"], "ollama")
+                    self.assertEqual(tiers_by_id["small_local"]["model_name"], "nemotron-mini:4b")
+                    self.assertEqual(tiers_by_id["hydrogen_local"]["rank"], 32)
+                    self.assertEqual(tiers_by_id["hydrogen_local"]["provider"], "ollama")
+                    self.assertEqual(tiers_by_id["hydrogen_local"]["model_name"], "nemotron-mini:4b")
 
-                    # Swap Hydrogen model + provider purely via env vars without touching predumped skills.
+                    # Swap default small_local model + provider purely via env vars without touching predumped skills.
                     with patch.dict(
                         os.environ,
                         {
                             "MESHWORKS_PREDUMP_DIR": str(bundle_dir),
-                            "MESHWORKS_HYDROGEN_MODEL": "llama3.2:3b",
-                            "MESHWORKS_HYDROGEN_PROVIDER": "openai_compatible",
+                            "MESHWORKS_SMALL_LOCAL_MODEL": "llama3.2:3b",
+                            "MESHWORKS_SMALL_LOCAL_PROVIDER": "openai_compatible",
                         },
                     ):
                         swap_req = request.Request(
@@ -237,9 +255,33 @@ class HydrogenPredumpedCastTests(unittest.TestCase):
                             self.assertEqual(resp.status, 200)
                             swap_body = json.loads(resp.read().decode("utf-8"))
                         self.assertEqual(swap_body["brain_checks_performed"], 0)
-                        self.assertEqual(swap_body["model_tier"], "hydrogen")
+                        self.assertEqual(swap_body["model_tier"], "small_local")
                         self.assertEqual(swap_body["provider"], "openai_compatible")
                         self.assertEqual(swap_body["model_name"], "llama3.2:3b")
+
+                    # Explicit model_tier="hydrogen" resolves to Google Gemini near-frontier cloud tier (rank 85).
+                    with patch.dict(
+                        os.environ,
+                        {
+                            "MESHWORKS_PREDUMP_DIR": str(bundle_dir),
+                            "GEMINI_API_KEY": "test-gemini-placeholder",
+                        },
+                    ):
+                        cloud_req = request.Request(
+                            f"http://127.0.0.1:{port}/api/v1/cast/hydrogen",
+                            data=json.dumps({"target": "deploy/agy-ai-orchestrator", "model_tier": "hydrogen"}).encode("utf-8"),
+                            headers={"Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        with request.urlopen(cloud_req, timeout=10) as resp:
+                            self.assertEqual(resp.status, 200)
+                            cloud_body = json.loads(resp.read().decode("utf-8"))
+                        self.assertEqual(cloud_body["brain_checks_performed"], 0)
+                        self.assertEqual(cloud_body["model_tier"], "hydrogen")
+                        self.assertEqual(cloud_body["provider"], "gemini")
+                        self.assertEqual(cloud_body["model_name"], "gemini-4-hydrogen")
+                        self.assertEqual(cloud_body["rank"], 85)
+                        self.assertEqual(cloud_body["credential_env"], "GEMINI_API_KEY")
 
                     # Simulate service cutoff & offline local backends -> automatic downgrade to zero_token_cutoff.
                     cutoff_req = request.Request(

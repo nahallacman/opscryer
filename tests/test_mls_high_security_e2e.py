@@ -434,6 +434,171 @@ class TestOpsCryerMLSHighSecurityE2E(unittest.TestCase):
             brain_srv.server_close()
             brain_t.join(timeout=2)
 
+    def test_05_gateway_residual_routes_strip_rank50_opaque_from_brain_and_mocked_proxy(self) -> None:
+        from copy import deepcopy
+        import http.client
+        import http.server
+        from http.server import ThreadingHTTPServer
+
+        rank50_canary = "OPSCRYER_CANARY_RANK50_OPAQUE_9941"
+        rank50_catalog = {
+            "schema_version": "1.0-separable-spatial-graph-contract",
+            "source": "mls_rank50_regression_fixture",
+            "root_node_id": "root-company",
+            "generated_at": "2026-12-07T00:00:00Z",
+            "nodes": [
+                {
+                    "id": "root-company",
+                    "label": "Public Organization Root",
+                    "kind": "company_root",
+                    "domain": "company_org",
+                    "section": "section_1_company",
+                    "level_index": 0,
+                    "summary": "Public overview",
+                    "primary_url": "https://opscryer.example.test/",
+                    "drilldown_children": ["svc-public-web", "canary-rank50-opaque"],
+                },
+                {
+                    "id": "svc-public-web",
+                    "label": "Public Web Service",
+                    "kind": "service",
+                    "domain": "deployments_k8s",
+                    "section": "section_3_resources",
+                    "level_index": 1,
+                    "summary": "Safe public service",
+                    "primary_url": "https://opscryer.example.test/svc",
+                    "drilldown_children": [],
+                },
+                {
+                    "id": "canary-rank50-opaque",
+                    "label": f"Top Secret Rank 50 {rank50_canary}",
+                    "kind": "kubernetes_deployment",
+                    "domain": "deployments_k8s",
+                    "section": "section_3_resources",
+                    "level_index": 2,
+                    "summary": f"Classified payload {rank50_canary}",
+                    "primary_url": "https://enclave.example.test/rank50",
+                    "drilldown_children": [],
+                    "mls": {
+                        "classification_rank": 50,
+                        "compartments": ["sec:top-secret-w4"],
+                        "visibility": "OPAQUE",
+                    },
+                },
+            ],
+            "edges": [
+                {"source": "root-company", "target": "svc-public-web", "relation": "contains"},
+                {"source": "root-company", "target": "canary-rank50-opaque", "relation": "contains"},
+            ],
+        }
+
+        class _Rank50BrainHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                raw = json.dumps(rank50_catalog).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        brain_srv = http.server.HTTPServer(("127.0.0.1", 0), _Rank50BrainHandler)
+        brain_t = threading.Thread(target=brain_srv.serve_forever, daemon=True)
+        brain_t.start()
+        brain_url = f"http://127.0.0.1:{brain_srv.server_address[1]}"
+        try:
+            with patch.dict(
+                os.environ,
+                {
+                    "OPSCRYER_BRAIN_API_URL": brain_url,
+                    "OPSCRYER_VIEWER_RANK": "0",
+                    "OPSCRYER_VIEWER_COMPARTMENTS": "",
+                    "NO_PROXY": "127.0.0.1,localhost,::1",
+                    "no_proxy": "127.0.0.1,localhost,::1",
+                },
+                clear=False,
+            ):
+                gw = ThreadingHTTPServer(("127.0.0.1", 0), opscryer_browser._build_frontend_handler(""))
+                gw_t = threading.Thread(target=gw.serve_forever, daemon=True)
+                gw_t.start()
+                try:
+                    def _get_gw(path: str) -> tuple[int, str]:
+                        conn = http.client.HTTPConnection(*gw.server_address, timeout=5)
+                        try:
+                            conn.request("GET", path)
+                            resp = conn.getresponse()
+                            return resp.status, resp.read().decode("utf-8", errors="replace")
+                        finally:
+                            conn.close()
+
+                    routes = (
+                        "/api/v1/datasets/tree",
+                        "/api/v1/datasets/tree?include_dogfood=1",
+                        "/api/v1/graph/levels",
+                        "/api/v1/graph/levels?node_ids=canary-rank50-opaque",
+                        "/api/v1/world-map/layout",
+                    )
+                    # 1. Live mock OPSCRYER_BRAIN_API_URL HTTP server returns rank-50 OPAQUE node.
+                    for route in routes:
+                        with self.subTest(mode="live_brain_http", route=route):
+                            st, body_text = _get_gw(route)
+                            self.assertEqual(st, 200)
+                            self.assertNotIn(rank50_canary, body_text)
+                            self.assertNotIn("canary-rank50-opaque", body_text)
+                            self.assertIn("svc-public-web", body_text)
+
+                    # 2. Directly mocked _proxy_brain_json_request returning unfiltered rank-50 OPAQUE payload.
+                    with patch.object(
+                        opscryer_browser,
+                        "_proxy_brain_json_request",
+                        side_effect=lambda *args, **kwargs: (200, deepcopy(rank50_catalog)),
+                    ):
+                        for route in (
+                            "/api/v1/datasets/tree",
+                            "/api/v1/graph/levels",
+                            "/api/v1/world-map/layout",
+                        ):
+                            with self.subTest(mode="mocked_proxy_fn", route=route):
+                                st, body_text = _get_gw(route)
+                                self.assertEqual(st, 200)
+                                self.assertNotIn(rank50_canary, body_text)
+                                self.assertNotIn("canary-rank50-opaque", body_text)
+                                self.assertIn("svc-public-web", body_text)
+
+                    # 3. Synthetic ?nodes= and dogfood appends also pass through _filter_gateway_catalog_by_mls.
+                    with patch("scale_benchmark.generate_synthetic_enterprise_graph", return_value=deepcopy(rank50_catalog)):
+                        st, synth_text = _get_gw("/api/v1/world-map/layout?nodes=10")
+                        self.assertEqual(st, 200)
+                        self.assertNotIn(rank50_canary, synth_text)
+                        self.assertNotIn("canary-rank50-opaque", synth_text)
+                        self.assertIn("svc-public-web", synth_text)
+
+                    dogfood_tainted = deepcopy(rank50_catalog)
+                    dogfood_tainted["dataset_label"] = "Dogfood Tainted Test"
+                    with (
+                        patch.object(
+                            opscryer_browser,
+                            "_proxy_brain_json_request",
+                            side_effect=lambda *args, **kwargs: (200, deepcopy(rank50_catalog)),
+                        ),
+                        patch("dataset_tree_store.build_dogfood_three_tool_dataset", return_value=dogfood_tainted),
+                    ):
+                        st, df_text = _get_gw("/api/v1/datasets/tree?include_dogfood=1")
+                        self.assertEqual(st, 200)
+                        self.assertNotIn(rank50_canary, df_text)
+                        self.assertNotIn("canary-rank50-opaque", df_text)
+                        self.assertIn("svc-public-web", df_text)
+                finally:
+                    gw.shutdown()
+                    gw.server_close()
+                    gw_t.join(timeout=2)
+        finally:
+            brain_srv.shutdown()
+            brain_srv.server_close()
+            brain_t.join(timeout=2)
+
 
 if __name__ == "__main__":
     unittest.main()

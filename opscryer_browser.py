@@ -8091,6 +8091,7 @@ def _build_frontend_handler(default_api_base: str = "",
                     else:
                         overlay_on = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
                         primary_cat = deepcopy(self._get_unified_catalog(include_ecosystem=overlay_on))
+                    primary_cat = _filter_gateway_catalog_by_mls(primary_cat)
                     ds_entries: list[dict[str, Any]] = [
                         {
                             "dataset_id": PRIMARY_DATASET_ID,
@@ -8101,7 +8102,7 @@ def _build_frontend_handler(default_api_base: str = "",
                     ]
                     include_dogfood = inc_val == "1" or is_dogfood_dataset_default_enabled()
                     if include_dogfood:
-                        df = build_dogfood_three_tool_dataset()
+                        df = _filter_gateway_catalog_by_mls(build_dogfood_three_tool_dataset())
                         ds_entries.append(
                             {
                                 "dataset_id": DOGFOOD_DATASET_ID,
@@ -8146,6 +8147,7 @@ def _build_frontend_handler(default_api_base: str = "",
                     else:
                         overlay_on = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
                         lvl_catalog = deepcopy(self._get_unified_catalog(include_ecosystem=overlay_on))
+                    lvl_catalog = _filter_gateway_catalog_by_mls(lvl_catalog)
                     payload = analyze_selection_graph_levels(lvl_catalog, selected_ids=selected_ids)
                 elif url.path == "/api/v1/swarm/c2-summary":
                     swarm_url = _get_swarm_api_url()
@@ -8209,6 +8211,7 @@ def _build_frontend_handler(default_api_base: str = "",
                         else:
                             overlay_on = os.environ.get("OPSCRYER_ECOSYSTEM_OVERLAY") == "1"
                             wm_catalog = deepcopy(self._get_unified_catalog(include_ecosystem=overlay_on))
+                    wm_catalog = _filter_gateway_catalog_by_mls(wm_catalog)
                     payload = build_world_map_layout(wm_catalog, mode=mode_val, scope=scope_val)
                 elif url.path == "/api/v1/world-map-2d/layout":
                     from world_map_2d_standalone import WORLD_MAP_2D_MODES, build_2d_world_map_layout
