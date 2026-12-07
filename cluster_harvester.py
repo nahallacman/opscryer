@@ -16,7 +16,13 @@ import subprocess
 
 from knowledge_base import KB_CLUSTER_RUNBOOKS as _KB_CLUSTER_RUNBOOKS, overlay_knowledge_base_runbooks
 from opscryer_backend import CONTRACT_VERSION, validate_spatial_graph_contract
-from telemetry_sanitizer import sanitize_live_home_telemetry_for_demo as sanitize
+from bridge.oss_guardrails import preserve_opaque_refs_across_telemetry_sanitize, sanitize_rfc3986_url
+from telemetry_sanitizer import sanitize_live_home_telemetry_for_demo as _telemetry_sanitize
+
+
+def sanitize(payload):
+    """Sanitize cluster telemetry while stripping RFC-3986 URL userinfo and enforcing Vault-ref hygiene."""
+    return preserve_opaque_refs_across_telemetry_sanitize(payload, _telemetry_sanitize)
 
 KB_CLUSTER_RUNBOOKS = _KB_CLUSTER_RUNBOOKS
 
@@ -390,11 +396,20 @@ def build_live_cluster_spatial_catalog(snapshot=None):
         if kind == "Node":
             node["metrics"] = metrics.get(name, {})
         if kind == "Ingress":
-            hosts = [rule["host"] for rule in item.get("spec", {}).get("rules", [])
-                     if isinstance(rule.get("host"), str)]
+            raw_hosts = [rule["host"] for rule in item.get("spec", {}).get("rules", [])
+                         if isinstance(rule.get("host"), str)]
+            hosts = []
+            for raw_host in raw_hosts:
+                if "://" in raw_host:
+                    clean_url = sanitize_rfc3986_url(raw_host)
+                    hosts.append(clean_url.split("://", 1)[1].split("/", 1)[0])
+                elif "@" in raw_host:
+                    hosts.append(raw_host.rpartition("@")[2])
+                else:
+                    hosts.append(raw_host)
             node["hosts"] = hosts
             if hosts and hosts[0].endswith(".cluster.example.org"):
-                node["primary_url"] = "https://" + hosts[0]
+                node["primary_url"] = sanitize_rfc3986_url("https://" + hosts[0])
 
     def link(source, target, relation, child=False):
         edge = {"source": source["id"], "target": target["id"], "relation": relation}

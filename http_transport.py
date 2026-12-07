@@ -4,13 +4,15 @@
 from __future__ import annotations
 
 from enum import Enum
+import ipaddress
 import math
 import random
 import threading
 import time
 from typing import Any, Callable
 import urllib.error
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({429, 502, 503, 504})
 NON_RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({400, 401, 403, 404, 405, 410, 422})
@@ -277,6 +279,20 @@ def clear_circuit_breakers() -> None:
     _GLOBAL_REGISTRY.clear()
 
 
+_LOOPBACK_NO_PROXY_OPENER = build_opener(ProxyHandler({}))
+
+
+def _is_loopback_url(url: str) -> bool:
+    """Return True if URL targets loopback so ambient HTTP_PROXY never intercepts local traffic."""
+    host = (urlsplit(str(url or "")).hostname or "").strip().lower().strip("[]")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def urlopen_with_retry(
     request: Request | str,
     timeout: float = 5.0,
@@ -317,12 +333,19 @@ def urlopen_with_retry(
     attempts = max(0, int(max_retries)) + 1
     last_error: BaseException | None = None
 
+    # Bypass ambient HTTP_PROXY for loopback targets unless caller injected a custom/mock opener.
+    effective_opener = (
+        _LOOPBACK_NO_PROXY_OPENER.open
+        if (opener is urlopen and _is_loopback_url(req_obj.full_url))
+        else opener
+    )
+
     for attempt in range(attempts):
         if breaker:
             breaker.allow_request()
 
         try:
-            with opener(req_obj, timeout=timeout) as response:
+            with effective_opener(req_obj, timeout=timeout) as response:
                 body = response.read() if hasattr(response, "read") else response
                 if breaker:
                     breaker.record_success()

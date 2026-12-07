@@ -214,12 +214,17 @@ class TestSixGateAudit(unittest.TestCase):
             self.assertEqual(gates._opsec_count(separator.join(
                 [b"AA", b"BB", b"CC", b"DD", b"EE", b"FF"])), 1)
         self.assertEqual(gates._opsec_count(b".".join([b"AABB", b"CCDD", b"EEFF"])), 1)
-        # Wave A OPSEC hardening: catch private homelab domains, AWS access keys, and PEM private keys.
+        # Wave A OPSEC hardening: catch private homelab domains, AWS access keys, PEM private keys, and homelab LAN IPs.
         self.assertEqual(gates._opsec_count(b"https://svc." + b"home." + b"arpa/api"), 1)
         self.assertEqual(gates._opsec_count(b"https://demo." + b"duckdns." + b"org"), 1)
         self.assertEqual(gates._opsec_count(b"key=" + b"AK" + b"IA0123456789ABCDEF"), 1)
         self.assertEqual(gates._opsec_count(b"-----" + b"BEGIN RSA " + b"PRIVATE " + b"KEY-----"), 1)
         self.assertEqual(gates._opsec_count(b"-----" + b"BEGIN " + b"PRIVATE " + b"KEY-----"), 1)
+        self.assertEqual(gates._opsec_count(b".".join((b"192", b"168", b"1", b"210"))), 1)
+        self.assertEqual(gates._opsec_count(b".".join((b"10", b"10", b"3", b"10"))), 1)
+        self.assertEqual(gates._opsec_count(b".".join((b"192", b"168", b"1", b"0")) + b"/24"), 1)
+        # Classful RFC1918 /16 network constant in CIDR policy allowlists remains permitted.
+        self.assertEqual(gates._opsec_count(b".".join((b"192", b"168", b"0", b"0")) + b"/16"), 0)
         # golden_path_gates.py itself must NEVER self-match its own OPSEC scanner.
         self.assertEqual(gates._opsec_count((ROOT / "golden_path_gates.py").read_bytes()), 0)
 

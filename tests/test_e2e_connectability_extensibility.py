@@ -123,11 +123,14 @@ class EphemeralHttpServer:
             self.thread.join(timeout=3)
 
 
+_LOOPBACK_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def http_get(url: str, timeout: float = 5.0) -> tuple[int, dict[str, str], bytes]:
-    """Execute standard library HTTP GET request."""
+    """Execute standard library HTTP GET request bypassing ambient proxies for loopback tests."""
     req = urllib.request.Request(url, headers={"User-Agent": "OpsCryer-E2E-Test"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _LOOPBACK_NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
             headers = {k.lower(): v for k, v in resp.headers.items()}
             return resp.status, headers, resp.read()
     except urllib.error.HTTPError as err:
@@ -136,10 +139,10 @@ def http_get(url: str, timeout: float = 5.0) -> tuple[int, dict[str, str], bytes
 
 
 def http_post(url: str, body: bytes, content_type: str = "application/json", timeout: float = 5.0) -> tuple[int, dict[str, str], bytes]:
-    """Execute standard library HTTP POST request."""
+    """Execute standard library HTTP POST request bypassing ambient proxies for loopback tests."""
     req = urllib.request.Request(url, data=body, headers={"Content-Type": content_type, "User-Agent": "OpsCryer-E2E-Test"}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _LOOPBACK_NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
             headers = {k.lower(): v for k, v in resp.headers.items()}
             return resp.status, headers, resp.read()
     except urllib.error.HTTPError as err:
@@ -148,10 +151,10 @@ def http_post(url: str, body: bytes, content_type: str = "application/json", tim
 
 
 def http_head(url: str, timeout: float = 5.0) -> tuple[int, dict[str, str]]:
-    """Execute standard library HTTP HEAD request."""
+    """Execute standard library HTTP HEAD request bypassing ambient proxies for loopback tests."""
     req = urllib.request.Request(url, headers={"User-Agent": "OpsCryer-E2E-Test"}, method="HEAD")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _LOOPBACK_NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
             headers = {k.lower(): v for k, v in resp.headers.items()}
             return resp.status, headers
     except urllib.error.HTTPError as err:

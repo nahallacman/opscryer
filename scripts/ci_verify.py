@@ -147,6 +147,13 @@ def main() -> int:
         subprocess.run(["apt-get", "install", "-y", "-qq", "--no-install-recommends", "nodejs"], check=True)
     env = {**os.environ, "OPSCRYER_OFFLINE_ONLY": "1"}
     env.pop("OPSCRYER_GRAPH_FILE", None)
+    # Ensure loopback test servers bypass any ambient workstation HTTP_PROXY during offline CI verification.
+    loopback_no_proxy = "127.0.0.1,localhost,::1"
+    for proxy_key in ("NO_PROXY", "no_proxy"):
+        existing = env.get(proxy_key, "").strip()
+        merged_np = f"{existing},{loopback_no_proxy}" if existing else loopback_no_proxy
+        env[proxy_key] = merged_np
+        os.environ[proxy_key] = merged_np
     saved_graph_file = os.environ.pop("OPSCRYER_GRAPH_FILE", None)
     os.environ["OPSCRYER_OFFLINE_ONLY"] = "1"
     try:
@@ -158,6 +165,17 @@ def main() -> int:
         hygiene_report = verify_ai_project_hygiene(REPO_ROOT)
         print("[CI] verify_ai_project_hygiene:", json.dumps(hygiene_report), flush=True)
         if not hygiene_report.get("passed"):
+            return 1
+
+        from scripts import git_url_credential_guard
+
+        url_guard_report = git_url_credential_guard.run_guard(
+            repo_root=REPO_ROOT,
+            check_git_remotes=True,
+            all_files=True,
+        )
+        print("[CI] git_url_credential_guard:", json.dumps(url_guard_report), flush=True)
+        if not url_guard_report.get("passed"):
             return 1
 
         import golden_path_gates

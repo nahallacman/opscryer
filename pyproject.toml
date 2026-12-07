@@ -19,7 +19,7 @@ opscryer-hub = "opscryer_suite_hub:main"
 
 [tool.setuptools]
 include-package-data = true
-packages = ["opscryer", "opscryer.bridge"]
+packages = ["opscryer", "opscryer.bridge", "bridge"]
 py-modules = [
     "action_cards",
     "capacity_planner",
