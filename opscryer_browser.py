@@ -29,6 +29,7 @@ from collections import deque
 from collections.abc import Mapping
 from copy import deepcopy
 import hashlib
+import hmac
 import http.server
 import ipaddress
 import json
@@ -331,8 +332,37 @@ def _normalize_host_port(netloc: str, scheme: str = "http") -> str | None:
     return f"{host}:{port}"
 
 
+def _is_post_origin_required() -> bool:
+    """Return True when OPSCRYER_REQUIRE_POST_ORIGIN opts into blocking omitted-Origin POSTs."""
+    return os.environ.get("OPSCRYER_REQUIRE_POST_ORIGIN", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _get_api_auth_token() -> str:
+    """Return optional OPSCRYER_API_TOKEN bearer secret for inbound mutating POST routes."""
+    val = str(os.environ.get("OPSCRYER_API_TOKEN") or "").strip()
+    # Reject control characters or empty tokens so malformed env config fails closed.
+    if not val or any(ch in val for ch in ("\r", "\n", "\x00")):
+        return ""
+    return val
+
+
 def _validate_post_request_security(headers: Any) -> tuple[bool, int, str]:
-    """Enforce strict same-origin POST protections, Origin == Host parity, and JSON Content-Type."""
+    """Enforce optional bearer auth, strict same-origin POST protections, Origin == Host, and JSON Content-Type."""
+    authenticated_by_token = False
+    expected_token = _get_api_auth_token()
+    if expected_token:
+        raw_auth = str(headers.get("Authorization") or "").strip()
+        parts = raw_auth.split(None, 1)
+        # Require case-insensitive Bearer scheme and constant-time secret match when OPSCRYER_API_TOKEN is set.
+        if (
+            len(parts) != 2
+            or parts[0].lower() != "bearer"
+            or not parts[1].strip()
+            or not hmac.compare_digest(parts[1].strip().encode("utf-8"), expected_token.encode("utf-8"))
+        ):
+            return False, 401, "Unauthorized: valid bearer token required"
+        authenticated_by_token = True
+
     fetch_site = str(headers.get("Sec-Fetch-Site") or "").strip().lower()
     if fetch_site and fetch_site not in {"same-origin", "none"}:
         return False, 403, "Cross-site POST request blocked"
@@ -386,6 +416,13 @@ def _validate_post_request_security(headers: Any) -> tuple[bool, int, str]:
             host_hp = _normalize_host_port(host_header, parsed_ref.scheme)
             if not ref_hp or not host_hp or ref_hp != host_hp:
                 return False, 403, "Referer/Host mismatch POST request blocked"
+    elif _is_post_origin_required() and not authenticated_by_token:
+        # Strict deployment mode rejects omitted Origin/Referer unless authenticated with OPSCRYER_API_TOKEN.
+        return False, 403, "Origin or Referer header required for POST requests"
+
+    # Under strict origin enforcement, reject Sec-Fetch-Site: none without Origin unless bearer-authenticated.
+    if _is_post_origin_required() and fetch_site == "none" and not origin and not authenticated_by_token:
+        return False, 403, "Origin header required for POST requests"
 
     raw_len = str(headers.get("Content-Length") or "").strip()
     has_non_empty_body = bool(str(headers.get("Transfer-Encoding") or "").strip())
@@ -830,7 +867,20 @@ class _NoRedirectBrainHandler(urllib.request.HTTPRedirectHandler):
         raise _BrainProxyRedirectError(f"Upstream redirect ({code}) blocked")
 
 
-def _build_brain_no_redirect_opener() -> urllib.request.OpenerDirector:
+def _is_loopback_target_url(target_url: str) -> bool:
+    """Return True when target_url resolves to a loopback host so ambient proxies never intercept local calls."""
+    host = (urlsplit(str(target_url or "")).hostname or "").strip().lower().strip("[]")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _build_brain_no_redirect_opener(target_url: str = "") -> urllib.request.OpenerDirector:
+    if target_url and _is_loopback_target_url(target_url):
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectBrainHandler())
     return urllib.request.build_opener(_NoRedirectBrainHandler())
 
 
@@ -1320,7 +1370,7 @@ def _proxy_brain_json_request(
         headers=headers,
         method=method,
     )
-    opener = _build_brain_no_redirect_opener()
+    opener = _build_brain_no_redirect_opener(req.full_url)
     try:
         with opener.open(req, timeout=eff_timeout) as resp:
             raw = resp.read(MAX_BRAIN_PROXY_RESPONSE_BYTES + 1)
@@ -1635,7 +1685,7 @@ def _probe_http_json_safe(url: str, timeout_s: float = 0.45) -> tuple[bool, floa
 
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
     try:
-        with _build_brain_no_redirect_opener().open(req, timeout=timeout_s) as resp:
+        with _build_brain_no_redirect_opener(req.full_url).open(req, timeout=timeout_s) as resp:
             raw = resp.read(65536).decode("utf-8", errors="replace")
             elapsed_ms = max(0.5, round((time.perf_counter() - t0) * 1000.0, 2))
             try:
@@ -7484,15 +7534,24 @@ def _build_frontend_handler(default_api_base: str = "",
             if not has_custom_frame_ancestors:
                 self.send_header("X-Frame-Options", "DENY")
 
-        def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+        def _send_json(
+            self,
+            status: int,
+            payload: dict[str, Any],
+            *,
+            extra_headers: Mapping[str, str] | None = None,
+        ) -> None:
+            merged_headers = {
+                "Cache-Control": "no-store",
+                "Vary": "Authorization, X-Brain-Delegated-Tokens",
+            }
+            if extra_headers:
+                merged_headers.update(extra_headers)
             self._send_bytes(
                 status,
                 json.dumps(payload).encode("utf-8"),
                 "application/json; charset=utf-8",
-                extra_headers={
-                    "Cache-Control": "no-store",
-                    "Vary": "Authorization, X-Brain-Delegated-Tokens",
-                },
+                extra_headers=merged_headers,
             )
 
         def _send_bytes(
@@ -8837,7 +8896,12 @@ def _build_frontend_handler(default_api_base: str = "",
                 post_ok, post_err_code, post_err_msg = _validate_post_request_security(self.headers)
                 if not post_ok:
                     self._drain_small_post_body()
-                    self._send_json(post_err_code, {"error": post_err_msg})
+                    err_headers = (
+                        {"WWW-Authenticate": 'Bearer realm="opscryer"'}
+                        if post_err_code == 401
+                        else None
+                    )
+                    self._send_json(post_err_code, {"error": post_err_msg}, extra_headers=err_headers)
                     return
 
                 content_length_header = self.headers.get("Content-Length")
