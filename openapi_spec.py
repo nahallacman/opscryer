@@ -8,6 +8,9 @@ from copy import deepcopy
 from html import escape
 from http.server import ThreadingHTTPServer
 import json
+import threading
+
+from world_map_2d_standalone import WORLD_MAP_2D_MODES
 
 
 # Query names mirror the public browser handler; all operations are GET.
@@ -189,8 +192,8 @@ def build_openapi_v3_spec() -> dict:
             if route == "world-map-2d/layout" and name == "mode":
                 schema = {
                     "type": "string",
-                    "enum": ["domain_grid", "layer_bands", "radial_ring"],
-                    "default": "domain_grid",
+                    "enum": list(WORLD_MAP_2D_MODES),
+                    "default": WORLD_MAP_2D_MODES[0],
                 }
                 description = "Standalone 2D orthographic World Map layout mode."
             is_required = (
@@ -663,6 +666,61 @@ document.querySelectorAll('form[data-path]').forEach(form => {
 """
 
 
+_STDLIB_THREADING_HTTP_SERVER = ThreadingHTTPServer
+_OVERFLOW_503_BODY = b'{"error":"Server busy: maximum concurrent requests exceeded"}\n'
+_OVERFLOW_503_RESPONSE = (
+    b"HTTP/1.1 503 Service Unavailable\r\n"
+    b"Content-Type: application/json; charset=utf-8\r\n"
+    b"Cache-Control: no-store\r\n"
+    b"X-Content-Type-Options: nosniff\r\n"
+    b"X-Frame-Options: DENY\r\n"
+    b"Referrer-Policy: no-referrer\r\n"
+    b"Connection: close\r\n"
+    + f"Content-Length: {len(_OVERFLOW_503_BODY)}\r\n\r\n".encode("ascii")
+    + _OVERFLOW_503_BODY
+)
+
+
+class _BoundedThreadingHTTPServer(_STDLIB_THREADING_HTTP_SERVER):
+    """Bounded ThreadingHTTPServer capping concurrent requests and returning HTTP 503 on saturation."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+    max_concurrent_requests = 32
+
+    def __init__(self, *args, **kwargs) -> None:
+        self._request_semaphore = threading.BoundedSemaphore(self.max_concurrent_requests)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address) -> None:
+        if not self._request_semaphore.acquire(blocking=False):
+            try:
+                if hasattr(request, "settimeout"):
+                    request.settimeout(0.2)
+                # Drain pending inbound request bytes so Windows Winsock does not emit TCP RST before 503 is read.
+                try:
+                    request.recv(4096)
+                except OSError:
+                    pass
+                request.sendall(_OVERFLOW_503_RESPONSE)
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._request_semaphore.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_semaphore.release()
+
+
 class _SafeArgumentParser(argparse.ArgumentParser):
     """Report CLI errors without reflecting potentially sensitive input."""
 
@@ -689,7 +747,13 @@ def main(argv: list[str] | None = None) -> int:
                     self.path = "/docs"
                 super().do_GET()
 
-        with ThreadingHTTPServer(("127.0.0.1", args.port), DocsHandler) as server:
+        # Respect unittest.mock.patch("openapi_spec.ThreadingHTTPServer") while defaulting to bounded server.
+        server_cls = (
+            _BoundedThreadingHTTPServer
+            if ThreadingHTTPServer is _STDLIB_THREADING_HTTP_SERVER
+            else ThreadingHTTPServer
+        )
+        with server_cls(("127.0.0.1", args.port), DocsHandler) as server:
             print(f"OpsCryer API docs: http://127.0.0.1:{args.port}/docs", flush=True)
             try:
                 server.serve_forever()

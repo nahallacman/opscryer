@@ -3,7 +3,8 @@
 
 import ast
 from contextlib import redirect_stdout
-from http.server import ThreadingHTTPServer
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 from pathlib import Path
@@ -19,7 +20,7 @@ _PKG_DIR = Path(__file__).resolve().parent.parent
 if str(_PKG_DIR) not in sys.path:
     sys.path.insert(0, str(_PKG_DIR))
 
-from openapi_spec import build_openapi_v3_spec, main, render_api_docs_html
+from openapi_spec import _BoundedThreadingHTTPServer, build_openapi_v3_spec, main, render_api_docs_html
 from opscryer_browser import _build_frontend_handler
 
 
@@ -126,6 +127,10 @@ class OpenAPIContractTests(unittest.TestCase):
                 with urlopen(base + "/docs", timeout=5) as response:
                     self.assertEqual(response.status, 200)
                     self.assertEqual(response.headers.get_content_type(), "text/html")
+                    self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+                    self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")
+                    self.assertEqual(response.headers.get("X-Frame-Options"), "DENY")
+                    self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
                     self.assertEqual(response.read().decode(), render_api_docs_html())
                 with urlopen(base + "/api/v1/openapi.json", timeout=5) as response:
                     self.assertEqual(response.status, 200)
@@ -142,6 +147,85 @@ class OpenAPIContractTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join(timeout=5)
+
+    def test_world_map_2d_enum_excludes_3d_modes(self):
+        spec = build_openapi_v3_spec()
+        op_2d = spec["paths"]["/api/v1/world-map-2d/layout"]["get"]
+        mode_param = next(p for p in op_2d["parameters"] if p["name"] == "mode")
+        enum_vals = mode_param["schema"]["enum"]
+        self.assertEqual(enum_vals, ["domain_grid", "layer_bands", "radial_ring"])
+        for forbidden in ("cloud_3d", "unit_type", "domain_squads", "graph_layers"):
+            self.assertNotIn(forbidden, enum_vals)
+
+    def test_bounded_server_defaults_and_503_under_flood(self):
+        self.assertTrue(_BoundedThreadingHTTPServer.allow_reuse_address)
+        self.assertTrue(_BoundedThreadingHTTPServer.daemon_threads)
+        self.assertEqual(_BoundedThreadingHTTPServer.max_concurrent_requests, 32)
+
+        with patch("openapi_spec._BoundedThreadingHTTPServer") as bounded_srv, redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["--serve"]), 0)
+            self.assertEqual(bounded_srv.call_args.args[0], ("127.0.0.1", 8106))
+            bounded_srv.return_value.__enter__.return_value.serve_forever.assert_called_once()
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        class _SlowOneHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_GET(self):
+                entered.set()
+                release.wait(timeout=5)
+                body = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        class _SingleSlotServer(_BoundedThreadingHTTPServer):
+            max_concurrent_requests = 1
+
+        with _SingleSlotServer(("127.0.0.1", 0), _SlowOneHandler) as server:
+            srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+            srv_thread.start()
+            port = server.server_port
+            first_result: dict[str, int] = {}
+
+            def _run_first():
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    conn.request("GET", "/docs")
+                    resp = conn.getresponse()
+                    resp.read()
+                    first_result["status"] = resp.status
+                finally:
+                    conn.close()
+
+            t1 = threading.Thread(target=_run_first, daemon=True)
+            t1.start()
+            try:
+                self.assertTrue(entered.wait(timeout=3))
+                conn2 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    conn2.request("GET", "/docs")
+                    resp2 = conn2.getresponse()
+                    body2 = resp2.read()
+                    self.assertEqual(resp2.status, 503)
+                    self.assertEqual(resp2.getheader("Cache-Control"), "no-store")
+                    self.assertEqual(resp2.getheader("X-Content-Type-Options"), "nosniff")
+                    self.assertEqual(resp2.getheader("X-Frame-Options"), "DENY")
+                    self.assertEqual(resp2.getheader("Referrer-Policy"), "no-referrer")
+                    self.assertIn(b"maximum concurrent requests exceeded", body2)
+                finally:
+                    conn2.close()
+            finally:
+                release.set()
+                t1.join(timeout=5)
+                server.shutdown()
+                srv_thread.join(timeout=5)
+            self.assertEqual(first_result.get("status"), 200)
 
 
 if __name__ == "__main__":

@@ -107,6 +107,34 @@ def _strip_inline_comment(line: str) -> str:
     return line.rstrip()
 
 
+def _unquote_key(raw_key: str) -> str:
+    """Strip matching surrounding single or double quotes from a YAML mapping key."""
+    key = raw_key.strip()
+    if len(key) >= 2 and key[0] == key[-1] and key[0] in ('"', "'"):
+        return key[1:-1]
+    return key
+
+
+def _split_yaml_mapping(content: str) -> tuple[str, str] | None:
+    """Split ``key: value`` on the first unquoted colon followed by space or EOL."""
+    in_quote: str | None = None
+    for i, ch in enumerate(content):
+        if ch in ('"', "'"):
+            if in_quote is None:
+                in_quote = ch
+            elif in_quote == ch:
+                in_quote = None
+        # Only treat ':' as a mapping delimiter when unquoted and followed by whitespace or EOL.
+        elif ch == ":" and in_quote is None and (i + 1 == len(content) or content[i + 1].isspace()):
+            return content[:i].strip(), content[i + 1:].strip()
+    return None
+
+
+def _is_seq_item(content: str) -> bool:
+    """Return True if a stripped YAML line begins a block sequence item."""
+    return content == "-" or content.startswith("- ")
+
+
 def _parse_scalar(val_str: str) -> Any:
     """Coerce scalar string to typed Python value."""
     val_str = val_str.strip()
@@ -133,8 +161,216 @@ def _parse_scalar(val_str: str) -> Any:
     return val_str
 
 
+def _split_flow_items(inner: str) -> list[str]:
+    """Split comma-separated YAML flow items while respecting quotes and nested delimiters."""
+    items: list[str] = []
+    buf: list[str] = []
+    in_quote: str | None = None
+    bracket_depth = 0
+    brace_depth = 0
+    for ch in inner:
+        if ch in ('"', "'"):
+            if in_quote is None:
+                in_quote = ch
+            elif in_quote == ch:
+                in_quote = None
+            buf.append(ch)
+        elif in_quote is not None:
+            buf.append(ch)
+        elif ch == "[":
+            bracket_depth += 1
+            buf.append(ch)
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+            buf.append(ch)
+        elif ch == "{":
+            brace_depth += 1
+            buf.append(ch)
+        elif ch == "}":
+            brace_depth = max(0, brace_depth - 1)
+            buf.append(ch)
+        # Split only on top-level commas outside quotes and nested flow collections.
+        elif ch == "," and bracket_depth == 0 and brace_depth == 0:
+            items.append("".join(buf).strip())
+            buf.clear()
+        else:
+            buf.append(ch)
+    trailing = "".join(buf).strip()
+    if trailing:
+        items.append(trailing)
+    return items
+
+
+def _parse_flow_list(val_str: str) -> Any:
+    """Parse an inline YAML flow list such as ``[a, b, 3]`` into a Python list."""
+    inner = val_str[1:-1].strip()
+    if not inner:
+        return []
+    # Validate balanced unquoted brackets/braces before treating as a flow sequence.
+    in_quote: str | None = None
+    depth = 0
+    for ch in val_str:
+        if ch in ('"', "'"):
+            if in_quote is None:
+                in_quote = ch
+            elif in_quote == ch:
+                in_quote = None
+        elif in_quote is None:
+            if ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth < 0:
+                    return _parse_scalar(val_str)
+    if depth != 0 or in_quote is not None:
+        return _parse_scalar(val_str)
+    return [_parse_value(item) for item in _split_flow_items(inner)]
+
+
+def _parse_flow_dict(val_str: str) -> Any:
+    """Parse an inline YAML/JSON flow mapping such as ``{k: v}`` into a Python dict."""
+    try:
+        parsed = json.loads(val_str)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+    inner = val_str[1:-1].strip()
+    if not inner:
+        return {}
+    out: dict[str, Any] = {}
+    for entry in _split_flow_items(inner):
+        kv = _split_yaml_mapping(entry)
+        if kv is None:
+            return _parse_scalar(val_str)
+        raw_k, raw_v = kv
+        out[_unquote_key(raw_k)] = _parse_value(raw_v) if raw_v else ""
+    return out
+
+
+def _parse_value(val_str: str) -> Any:
+    """Parse a YAML value expression (flow list, flow mapping, or scalar)."""
+    stripped = val_str.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        return _parse_flow_list(stripped)
+    if stripped.startswith("{") and stripped.endswith("}"):
+        return _parse_flow_dict(stripped)
+    return _parse_scalar(stripped)
+
+
+def _parse_yaml_sequence(
+    lines: list[tuple[int, str]], idx: int, seq_indent: int
+) -> tuple[list[Any], int]:
+    """Parse a YAML block sequence starting at ``idx`` with indentation ``seq_indent``."""
+    items: list[Any] = []
+    while idx < len(lines):
+        indent, content = lines[idx]
+        if indent != seq_indent or not _is_seq_item(content):
+            break
+
+        after_dash = content[1:].lstrip(" ")
+        if not after_dash:
+            idx += 1
+            if idx < len(lines) and lines[idx][0] > seq_indent:
+                next_indent, next_content = lines[idx]
+                if _is_seq_item(next_content):
+                    sub_list, idx = _parse_yaml_sequence(lines, idx, next_indent)
+                    items.append(sub_list)
+                elif _split_yaml_mapping(next_content) is not None:
+                    sub_dict, idx = _parse_yaml_mapping(lines, idx, next_indent)
+                    items.append(sub_dict)
+                else:
+                    items.append(_parse_value(next_content))
+                    idx += 1
+            else:
+                items.append(None)
+            continue
+
+        if _is_seq_item(after_dash):
+            inner_indent = seq_indent + (len(content) - len(after_dash))
+            synthetic_lines = [(inner_indent, after_dash)]
+            scan = idx + 1
+            while scan < len(lines) and lines[scan][0] > seq_indent:
+                synthetic_lines.append(lines[scan])
+                scan += 1
+            sub_list, _ = _parse_yaml_sequence(synthetic_lines, 0, inner_indent)
+            items.append(sub_list)
+            idx = scan
+            continue
+
+        kv = _split_yaml_mapping(after_dash)
+        if kv is not None:
+            raw_k, v_str = kv
+            item_key = _unquote_key(raw_k)
+            item_indent = seq_indent + (len(content) - len(after_dash))
+            item_dict: dict[str, Any] = {}
+            idx += 1
+            if v_str:
+                item_dict[item_key] = _parse_value(v_str)
+            elif idx < len(lines):
+                next_indent, next_content = lines[idx]
+                if _is_seq_item(next_content) and next_indent >= item_indent:
+                    item_dict[item_key], idx = _parse_yaml_sequence(lines, idx, next_indent)
+                elif next_indent > item_indent:
+                    item_dict[item_key], idx = _parse_yaml_mapping(lines, idx, next_indent)
+                else:
+                    item_dict[item_key] = ""
+            else:
+                item_dict[item_key] = ""
+
+            # Parse remaining keys belonging to this sequence item's dictionary.
+            if idx < len(lines) and lines[idx][0] > seq_indent and not _is_seq_item(lines[idx][1]):
+                rest_dict, idx = _parse_yaml_mapping(lines, idx, lines[idx][0])
+                item_dict.update(rest_dict)
+            items.append(item_dict)
+            continue
+
+        items.append(_parse_value(after_dash))
+        idx += 1
+    return items, idx
+
+
+def _parse_yaml_mapping(
+    lines: list[tuple[int, str]], idx: int, base_indent: int
+) -> tuple[dict[str, Any], int]:
+    """Parse a YAML block mapping starting at ``idx`` with indentation ``base_indent``."""
+    result: dict[str, Any] = {}
+    while idx < len(lines):
+        indent, content = lines[idx]
+        if indent < base_indent:
+            break
+        if _is_seq_item(content):
+            break
+
+        kv = _split_yaml_mapping(content)
+        if kv is None:
+            idx += 1
+            continue
+
+        raw_key, val_str = kv
+        key = _unquote_key(raw_key)
+        if val_str:
+            result[key] = _parse_value(val_str)
+            idx += 1
+            continue
+
+        if idx + 1 < len(lines):
+            next_indent, next_content = lines[idx + 1]
+            if _is_seq_item(next_content) and next_indent >= indent:
+                result[key], idx = _parse_yaml_sequence(lines, idx + 1, next_indent)
+            elif next_indent > indent:
+                result[key], idx = _parse_yaml_mapping(lines, idx + 1, next_indent)
+            else:
+                result[key] = ""
+                idx += 1
+        else:
+            result[key] = ""
+            idx += 1
+    return result, idx
+
+
 def parse_simple_yaml(text: str) -> dict[str, Any]:
-    """Parse flat or nested YAML text into a dict using pure Python standard library."""
+    """Parse flat, nested, or list-bearing YAML text into a dict using pure Python stdlib."""
     stripped = text.strip()
     if not stripped:
         return {}
@@ -146,39 +382,22 @@ def parse_simple_yaml(text: str) -> dict[str, Any]:
         except Exception:
             pass
 
-    lines = text.splitlines()
     cleaned_lines: list[tuple[int, str]] = []
-    for line in lines:
+    for line in text.splitlines():
         clean = _strip_inline_comment(line)
-        if not clean.strip():
+        content = clean.strip()
+        if not content:
             continue
         indent = len(clean) - len(clean.lstrip(" "))
-        cleaned_lines.append((indent, clean.strip()))
+        # Skip YAML document start/end markers at root indentation.
+        if indent == 0 and content in ("---", "..."):
+            continue
+        cleaned_lines.append((indent, content))
 
-    root: dict[str, Any] = {}
-    stack: list[tuple[int, dict[str, Any]]] = [(-1, root)]
-
-    for i, (indent, content) in enumerate(cleaned_lines):
-        while stack and stack[-1][0] >= indent:
-            stack.pop()
-        container = stack[-1][1] if stack else root
-
-        if ":" in content:
-            k, _, v = content.partition(":")
-            key = k.strip()
-            val_str = v.strip()
-            if val_str:
-                container[key] = _parse_scalar(val_str)
-            else:
-                has_nested = (i + 1 < len(cleaned_lines) and cleaned_lines[i + 1][0] > indent)
-                if has_nested:
-                    new_dict: dict[str, Any] = {}
-                    container[key] = new_dict
-                    stack.append((indent, new_dict))
-                else:
-                    container[key] = ""
-
-    return root
+    if not cleaned_lines:
+        return {}
+    parsed_map, _ = _parse_yaml_mapping(cleaned_lines, 0, cleaned_lines[0][0])
+    return parsed_map
 
 
 def parse_simple_yaml_file(path: str | Path) -> dict[str, Any]:
@@ -454,21 +673,20 @@ def _is_sensitive_key(key: str) -> bool:
     return any(sub in k_lower for sub in SENSITIVE_KEY_SUBSTRINGS)
 
 
+def _redact_sensitive_value(val: Any) -> Any:
+    """Recursively redact scalar/list values under a sensitive key while preserving dict key visibility."""
+    if isinstance(val, dict):
+        return _sanitize_dict(val)
+    if isinstance(val, list):
+        return [_redact_sensitive_value(item) for item in val]
+    return REDACTED_PLACEHOLDER
+
+
 def _sanitize_dict(data: dict[str, Any]) -> dict[str, Any]:
     sanitized: dict[str, Any] = {}
     for k, v in data.items():
         if _is_sensitive_key(k):
-            if isinstance(v, dict):
-                sanitized[k] = _sanitize_dict(v)
-            elif isinstance(v, list):
-                sanitized[k] = [
-                    _sanitize_dict(item) if isinstance(item, dict)
-                    else [_sanitize_value(sub) for sub in item] if isinstance(item, list)
-                    else REDACTED_PLACEHOLDER
-                    for item in v
-                ]
-            else:
-                sanitized[k] = REDACTED_PLACEHOLDER
+            sanitized[k] = _redact_sensitive_value(v)
         elif isinstance(v, dict):
             sanitized[k] = _sanitize_dict(v)
         elif isinstance(v, list):
