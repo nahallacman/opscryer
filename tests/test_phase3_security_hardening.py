@@ -355,10 +355,35 @@ class OpsCryerHydrogenCastSecurityTests(unittest.TestCase):
                 self.assertEqual(paths_direct["state"], direct_data / "skill_watch_state.json")
                 self.assertEqual(hydrogen_cast._default_predump_dir(), direct_data / "predumped_bundle")
 
-        # 5. _stdlib_cast_fallback sets non-null model inside ollama_generate_payload.
+        # 5. _stdlib_cast_fallback defaults to small_local (nemotron-mini:4b) and aligns hydrogen cloud tier (rank 85).
         with TemporaryDirectory() as tmp:
-            fallback_env = hydrogen_cast._stdlib_cast_fallback(target="deploy/app", bundle_dir=Path(tmp))
-            self.assertEqual(fallback_env["ollama_generate_payload"]["model"], "nemotron-mini:4b")
+            clean_env = {k: v for k, v in os.environ.items() if k != "GEMINI_API_KEY"}
+            with patch.dict(os.environ, clean_env, clear=True):
+                fallback_env = hydrogen_cast._stdlib_cast_fallback(target="deploy/app", bundle_dir=Path(tmp))
+                self.assertEqual(fallback_env["model_tier"], "small_local")
+                self.assertEqual(fallback_env["provider"], "ollama")
+                self.assertEqual(fallback_env["ollama_generate_payload"]["model"], "nemotron-mini:4b")
+
+                # Missing GEMINI_API_KEY fails over explicit hydrogen cloud tier to small_local.
+                clamped_env = hydrogen_cast._stdlib_cast_fallback(
+                    target="deploy/app",
+                    bundle_dir=Path(tmp),
+                    model_tier="hydrogen",
+                )
+                self.assertEqual(clamped_env["model_tier"], "small_local")
+                self.assertTrue(clamped_env["model_resolution"]["failover_occurred"])
+
+            with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-placeholder"}, clear=False):
+                cloud_env = hydrogen_cast._stdlib_cast_fallback(
+                    target="deploy/app",
+                    bundle_dir=Path(tmp),
+                    model_tier="hydrogen",
+                )
+                self.assertEqual(cloud_env["model_tier"], "hydrogen")
+                self.assertEqual(cloud_env["provider"], "gemini")
+                self.assertEqual(cloud_env["model_name"], "gemini-4-hydrogen")
+                self.assertEqual(cloud_env["rank"], 85)
+                self.assertEqual(cloud_env["credential_env"], "GEMINI_API_KEY")
 
     def test_p2_bounded_server_metrics_lock_execution_modes_and_repo_hygiene(self) -> None:
         # 1. Bounded HTTP workers and request socket timeouts (exempting SSE streams).

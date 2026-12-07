@@ -125,7 +125,13 @@ def _scrub_public_cast_models_listing(listing: Dict[str, Any]) -> Dict[str, Any]
         str(tid) for tid in (cleaned.get("fallback_chain") or []) if str(tid) in surviving_ids
     ]
     if str(cleaned.get("default_tier") or "") not in surviving_ids:
-        cleaned["default_tier"] = "hydrogen" if "hydrogen" in surviving_ids else (next(iter(surviving_ids), "hydrogen"))
+        # Prefer small_local default when present, else fall back to hydrogen or first surviving tier.
+        if "small_local" in surviving_ids:
+            cleaned["default_tier"] = "small_local"
+        elif "hydrogen" in surviving_ids:
+            cleaned["default_tier"] = "hydrogen"
+        else:
+            cleaned["default_tier"] = next(iter(surviving_ids), "small_local")
     return cleaned
 _SECRET_QUERY_RE = re.compile(
     r"\b(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|client[_-]?secret)\b"
@@ -262,20 +268,67 @@ def _parse_optional_str_list(raw: Any) -> Optional[List[str]]:
     raise ValueError("Expected list or comma-delimited string")
 
 
-def _stdlib_list_cast_models_fallback(bundle_dir: Optional[Path] = None) -> Dict[str, Any]:
-    root = Path(bundle_dir) if bundle_dir is not None else _default_predump_dir()
-    cfg_path = root / "cast-models.json"
-    default_tiers = {
+def _stdlib_default_cast_tiers() -> Dict[str, Dict[str, Any]]:
+    """Return FB-166-F1 aligned cast tier profiles for pure-stdlib fallback mode."""
+    hydrogen_prov = os.environ.get("MESHWORKS_HYDROGEN_PROVIDER") or "gemini"
+    hydrogen_local_override = hydrogen_prov in {"ollama", "deterministic_cutoff"}
+    return {
         "hydrogen": {
-            "rank": 30,
-            "provider": os.environ.get("MESHWORKS_HYDROGEN_PROVIDER") or "ollama",
-            "model_name": os.environ.get("MESHWORKS_HYDROGEN_MODEL") or "nemotron-mini:4b",
-            "base_url": os.environ.get("MESHWORKS_HYDROGEN_ENDPOINT") or "http://localhost:11434",
+            "rank": 85,
+            "provider": hydrogen_prov,
+            "model_name": os.environ.get("MESHWORKS_HYDROGEN_MODEL") or "gemini-4-hydrogen",
+            "base_url": os.environ.get("MESHWORKS_HYDROGEN_ENDPOINT") or "https://generativelanguage.googleapis.com",
             "cost_per_1k_usd": 0.0,
+            "billing_mode": (
+                "zero_llm"
+                if hydrogen_prov == "deterministic_cutoff"
+                else ("on_prem_free" if hydrogen_prov == "ollama" else "per_request")
+            ),
+            "cost_per_request_units": 0.0 if hydrogen_local_override else 3.0,
+            "network_zone_requirements": (
+                "any"
+                if hydrogen_prov == "deterministic_cutoff"
+                else ("workstation_local" if hydrogen_prov == "ollama" else "cloud_vertex")
+            ),
+            "expected_turns_multiplier": 1.2,
+            "max_prompt_tokens": 64000,
+            "num_predict": 4096,
+            "requires_credential": not hydrogen_local_override,
+            "credential_env": None if hydrogen_local_override else "GEMINI_API_KEY",
+            "llm_inference_required": hydrogen_prov != "deterministic_cutoff",
+        },
+        "small_local": {
+            "rank": 32,
+            "provider": os.environ.get("MESHWORKS_SMALL_LOCAL_PROVIDER") or "ollama",
+            "model_name": os.environ.get("MESHWORKS_SMALL_LOCAL_MODEL") or "nemotron-mini:4b",
+            "base_url": os.environ.get("MESHWORKS_SMALL_LOCAL_ENDPOINT") or "http://localhost:11434",
+            "cost_per_1k_usd": 0.0,
+            "billing_mode": "on_prem_free",
+            "cost_per_request_units": 0.0,
+            "network_zone_requirements": "workstation_local",
+            "expected_turns_multiplier": 8.0,
             "max_prompt_tokens": 400,
             "num_predict": 192,
             "requires_credential": False,
+            "credential_env": None,
             "llm_inference_required": True,
+        },
+        "hydrogen_local": {
+            "rank": 32,
+            "provider": os.environ.get("MESHWORKS_HYDROGEN_LOCAL_PROVIDER") or "ollama",
+            "model_name": os.environ.get("MESHWORKS_HYDROGEN_LOCAL_MODEL") or "nemotron-mini:4b",
+            "base_url": os.environ.get("MESHWORKS_HYDROGEN_LOCAL_ENDPOINT") or "http://localhost:11434",
+            "cost_per_1k_usd": 0.0,
+            "billing_mode": "on_prem_free",
+            "cost_per_request_units": 0.0,
+            "network_zone_requirements": "workstation_local",
+            "expected_turns_multiplier": 8.0,
+            "max_prompt_tokens": 400,
+            "num_predict": 192,
+            "requires_credential": False,
+            "credential_env": None,
+            "llm_inference_required": True,
+            "deprecated_alias_for": "small_local",
         },
         "zero_token_cutoff": {
             "rank": 0,
@@ -283,14 +336,25 @@ def _stdlib_list_cast_models_fallback(bundle_dir: Optional[Path] = None) -> Dict
             "model_name": "predumped-template-only",
             "base_url": "local://deterministic-cutoff",
             "cost_per_1k_usd": 0.0,
+            "billing_mode": "zero_llm",
+            "cost_per_request_units": 0.0,
+            "network_zone_requirements": "any",
+            "expected_turns_multiplier": 0.0,
             "max_prompt_tokens": 140,
             "num_predict": 0,
             "requires_credential": False,
+            "credential_env": None,
             "llm_inference_required": False,
         },
     }
-    default_tier = "hydrogen"
-    fallback_chain = ["hydrogen", "zero_token_cutoff"]
+
+
+def _stdlib_list_cast_models_fallback(bundle_dir: Optional[Path] = None) -> Dict[str, Any]:
+    root = Path(bundle_dir) if bundle_dir is not None else _default_predump_dir()
+    cfg_path = root / "cast-models.json"
+    default_tiers = _stdlib_default_cast_tiers()
+    default_tier = "small_local"
+    fallback_chain = ["hydrogen", "small_local", "zero_token_cutoff"]
     if cfg_path.is_file():
         overlay = json.loads(cfg_path.read_text(encoding="utf-8"))
         if isinstance(overlay, dict) and isinstance(overlay.get("tiers"), dict):
@@ -334,30 +398,68 @@ def _stdlib_cast_fallback(
 ) -> Dict[str, Any]:
     """Pure-stdlib fallback cast builder when sibling ``meshworks`` repo is absent."""
     root = Path(bundle_dir) if bundle_dir is not None else _default_predump_dir()
-    requested_tier = model_tier or "hydrogen"
-    candidate_prov = (
-        provider
-        or (os.environ.get("MESHWORKS_HYDROGEN_PROVIDER") if requested_tier == "hydrogen" else None)
-        or "ollama"
-    )
+    tiers_map = _stdlib_default_cast_tiers()
+    requested_tier = model_tier or "small_local"
+    base_spec = tiers_map.get(requested_tier) or tiers_map["small_local"]
+    candidate_prov = provider or str(base_spec["provider"])
     if candidate_prov not in _PUBLIC_ALLOWED_PROVIDER_SET:
         raise ValueError(f"Unsupported public cast provider: '{candidate_prov}'")
-    # Downgrade standalone casts to zero_token_cutoff on service cutoff, quota exhaustion, or blocked tier/provider.
-    force_cutoff = bool(
-        service_cutoff
-        or quota_exhausted
-        or (unavailable_tiers and requested_tier in unavailable_tiers)
+
+    # Clear inherited cloud credential metadata when an explicit local/cutoff provider overrides the tier.
+    if provider and candidate_prov in {"ollama", "deterministic_cutoff"}:
+        req_cred = False
+        cred_env: Optional[str] = None
+    else:
+        req_cred = bool(base_spec.get("requires_credential", False))
+        cred_env = base_spec.get("credential_env")
+    cred_missing = bool(req_cred and cred_env and not os.environ.get(str(cred_env), "").strip())
+
+    small_local_spec = tiers_map["small_local"]
+    small_local_prov = str(small_local_spec["provider"])
+    small_local_blocked = bool(
+        (unavailable_tiers and "small_local" in unavailable_tiers)
+        or (unavailable_providers and small_local_prov in unavailable_providers)
+    )
+    # Downgrade standalone casts on service cutoff, quota exhaustion, missing creds, or blocked tier/provider.
+    tier_or_prov_blocked = bool(
+        (unavailable_tiers and requested_tier in unavailable_tiers)
         or (unavailable_providers and candidate_prov in unavailable_providers)
+        or cred_missing
     )
-    effective_tier = "zero_token_cutoff" if force_cutoff else requested_tier
-    effective_prov = "deterministic_cutoff" if effective_tier == "zero_token_cutoff" else candidate_prov
-    effective_model = (
-        "predumped-template-only"
-        if effective_tier == "zero_token_cutoff"
-        else str(model_name or os.environ.get("MESHWORKS_HYDROGEN_MODEL") or "nemotron-mini:4b")
+    if service_cutoff or quota_exhausted or requested_tier == "zero_token_cutoff":
+        effective_tier = "zero_token_cutoff"
+    elif tier_or_prov_blocked:
+        # Cloud or blocked tiers fail over to small_local when available, else deterministic zero_token_cutoff.
+        effective_tier = (
+            "zero_token_cutoff"
+            if (requested_tier == "small_local" or small_local_blocked)
+            else "small_local"
+        )
+    else:
+        effective_tier = requested_tier
+
+    eff_spec = tiers_map.get(effective_tier) or base_spec
+    failover_occurred = bool(effective_tier != requested_tier)
+    if effective_tier == "zero_token_cutoff":
+        effective_prov = "deterministic_cutoff"
+        effective_model = "predumped-template-only"
+    elif failover_occurred:
+        effective_prov = str(eff_spec["provider"])
+        effective_model = str(eff_spec["model_name"])
+    else:
+        effective_prov = candidate_prov
+        effective_model = str(model_name or base_spec["model_name"])
+
+    effective_rank = int(eff_spec.get("rank", 32))
+    effective_num_predict = 0 if effective_tier == "zero_token_cutoff" else int(eff_spec.get("num_predict", 192))
+    effective_zone = (
+        "any"
+        if effective_prov == "deterministic_cutoff"
+        else ("workstation_local" if effective_prov == "ollama" else str(eff_spec.get("network_zone_requirements") or "cloud_vertex"))
     )
-    failover_occurred = bool(force_cutoff or effective_tier != requested_tier)
-    effective_budget = max(80, int(max_prompt_tokens if max_prompt_tokens is not None else (140 if effective_tier == "zero_token_cutoff" else 400)))
+    effective_cred_env = None if effective_prov in {"ollama", "deterministic_cutoff"} else eff_spec.get("credential_env")
+    default_budget = int(eff_spec.get("max_prompt_tokens", 400))
+    effective_budget = max(80, int(max_prompt_tokens if max_prompt_tokens is not None else default_budget))
     manifest_path = root / "bundle-manifest.json"
     if manifest_path.is_symlink() or manifest_path.exists():
         manifest_path = _resolve_within_bundle(root, manifest_path)
@@ -394,8 +496,9 @@ def _stdlib_cast_fallback(
     bound_cmds = [str(c).replace("{target}", target) for c in anchor.get("command_templates", [])]
     if not bound_cmds:
         bound_cmds = [f"kubectl rollout status {target} --timeout=60s"]
+    runner_label = str(effective_tier or "small_local").strip() or "small_local"
     sys_prompt = (
-        f"Hydrogen runner for skill {anchor.get('skill_id', 'deploy-k8s')}. "
+        f"Standalone {runner_label} runner for skill {anchor.get('skill_id', 'deploy-k8s')}. "
         f"Zero Brain checks at runtime. Use only preloaded commands for {target}."
     )
     usr_prompt = f"Target -> {target}\nPlaybook -> {anchor.get('default_playbook', 'k8s-deploy-rollout')}\nCommands -> {'; '.join(bound_cmds[:3])}"
@@ -406,8 +509,12 @@ def _stdlib_cast_fallback(
         "skills_mode": "predumped_standalone",
         "brain_checks_performed": 0,
         "model_tier": effective_tier,
+        "requested_model_tier": requested_tier,
+        "rank": effective_rank,
         "provider": effective_prov,
         "model_name": effective_model,
+        "network_zone_requirements": effective_zone,
+        "credential_env": effective_cred_env,
         "llm_inference_required": effective_prov != "deterministic_cutoff",
         "cost_per_1k_usd": 0.0,
         "model_resolution": {
@@ -439,7 +546,7 @@ def _stdlib_cast_fallback(
             "system": sys_prompt,
             "prompt": usr_prompt,
             "stream": False,
-            "options": {"temperature": 0.0, "num_predict": 192},
+            "options": {"temperature": 0.0, "num_predict": effective_num_predict},
         },
         "golf_score": {"score": 0, "tier": "PAR_GROUNDED", "violations": []},
         "summary": f"Cast {anchor.get('skill_id', 'deploy-k8s')} -> target {target} via predumped standalone anchor.",
@@ -595,7 +702,7 @@ def handle_hydrogen_cast_request(
                     "skills_mode": "predumped_standalone",
                     "skill_id": envelope["skill_id"],
                     "cast_sha256": envelope["cast_sha256"],
-                    "model_tier": envelope.get("model_tier", "hydrogen"),
+                    "model_tier": envelope.get("model_tier", "small_local"),
                     "provider": envelope.get("provider", "ollama"),
                     "failover_occurred": bool(
                         (envelope.get("model_resolution") or {}).get("failover_occurred", False)
