@@ -11,6 +11,7 @@ import stat
 import socketserver
 import tempfile
 
+from platform_compat import get_platform_adapter
 from telemetry_sanitizer import sanitize_live_home_telemetry_for_demo as sanitize
 
 
@@ -26,12 +27,12 @@ def _validate_bundle_destination(output_dir, filenames):
         path = path.absolute()
         if path == Path(path.anchor) or str(path.anchor).startswith("\\\\"):
             raise ValueError
+        adapter = get_platform_adapter()
         # Windows device names, alternate data streams, and trailing dots/spaces
         # can alias a different filesystem object than the caller requested.
-        is_reserved = getattr(os.path, "isreserved", None)
         for part in path.parts[1:]:
-            if (":" in part or part.endswith((".", " "))
-                    or (is_reserved(part) if is_reserved else (os.name == "nt" and Path(part).is_reserved()))):
+            # Reject NTFS ADS colons, trailing dots/spaces, and OS-reserved device names.
+            if ":" in part or part.endswith((".", " ")) or adapter.is_reserved_filename(part):
                 raise ValueError
         for candidate in (*reversed(path.parents), path,
                           *(path / name for name in filenames)):

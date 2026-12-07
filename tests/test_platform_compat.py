@@ -1,17 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
 """Offline capability privacy checks and portable UTF-8/LF contracts."""
 
+import ast
 from contextlib import redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import call, patch
 
+import opscryer_suite_hub as suite_hub
 import platform_compat as compat
 
 
@@ -101,6 +105,165 @@ class CliTests(unittest.TestCase):
                             self.assertIn(f"| {name} | False |", output.getvalue())
                     else:
                         self.assertEqual(json.loads(output.getvalue()), expected)
+
+
+class PlatformAdapterTests(unittest.TestCase):
+    def test_posix_adapter_behavior(self):
+        adapter = compat.PosixPlatformAdapter()
+        self.assertIsInstance(adapter, compat.PlatformAdapter)
+        self.assertEqual(adapter.family, "posix")
+        for candidate in ("CON", "NUL", "PRN", "AUX", "COM1", "LPT1", "con.txt", "index.html", ""):
+            self.assertFalse(adapter.is_reserved_filename(candidate))
+        self.assertEqual(adapter.quote_shell_arg("plain"), "plain")
+        self.assertEqual(adapter.quote_shell_arg("hello world"), "'hello world'")
+        self.assertEqual(adapter.quote_shell_arg(""), "''")
+        with patch.object(Path, "chmod") as chmod_mock:
+            target = Path("sample.txt")
+            adapter.chmod_if_supported(target, 0o600)
+        chmod_mock.assert_called_once_with(0o600)
+        with patch.object(compat.shutil, "which", return_value=None):
+            caps = adapter.runtime_capabilities()
+        self.assertEqual(caps["os_family"], "posix")
+
+    def test_windows_adapter_behavior(self):
+        adapter = compat.WindowsPlatformAdapter()
+        self.assertIsInstance(adapter, compat.PlatformAdapter)
+        self.assertEqual(adapter.family, "windows")
+        for reserved in ("CON", "con", "NUL", "PRN", "AUX", "COM1", "LPT9", "con.txt"):
+            with self.subTest(reserved=reserved):
+                self.assertTrue(adapter.is_reserved_filename(reserved))
+        for normal in ("index.html", "CONSOLE", "CON1", "COM0", "LPT0", ""):
+            with self.subTest(normal=normal):
+                self.assertFalse(adapter.is_reserved_filename(normal))
+        # Verify fallback path when ntpath.isreserved is unavailable (Python 3.11/3.12).
+        with patch.object(compat.ntpath, "isreserved", None, create=True):
+            self.assertTrue(adapter.is_reserved_filename("CON"))
+            self.assertFalse(adapter.is_reserved_filename("index.html"))
+        self.assertEqual(adapter.quote_shell_arg("plain"), "plain")
+        self.assertEqual(adapter.quote_shell_arg("hello world"), '"hello world"')
+        self.assertEqual(adapter.quote_shell_arg(""), '""')
+        with patch.object(Path, "chmod") as chmod_mock:
+            adapter.chmod_if_supported(Path("sample.txt"), 0o600)
+        chmod_mock.assert_not_called()
+        with patch.object(compat.shutil, "which", return_value=None):
+            caps = adapter.runtime_capabilities()
+        self.assertEqual(caps["os_family"], "windows")
+
+    def test_adapter_resolution_precedence_and_thread_isolation(self):
+        custom_posix = compat.PosixPlatformAdapter()
+        with patch.dict(os.environ, {"OPSCRYER_PLATFORM": "posix"}, clear=False):
+            with patch.object(compat.os, "name", "nt"):
+                # Env overrides os.name.
+                self.assertEqual(compat.get_platform_adapter().family, "posix")
+                # Thread-local override overrides env and os.name, and nests cleanly.
+                with compat.platform_adapter_override("windows") as win_adapter:
+                    self.assertIsInstance(win_adapter, compat.WindowsPlatformAdapter)
+                    self.assertEqual(compat.get_platform_adapter().family, "windows")
+                    # Explicit override beats thread-local override.
+                    self.assertIs(compat.get_platform_adapter(custom_posix), custom_posix)
+                    self.assertEqual(compat.get_platform_adapter("linux").family, "posix")
+                    # Thread-local override must not leak to worker threads.
+                    thread_families = []
+                    worker = threading.Thread(
+                        target=lambda: thread_families.append(compat.get_platform_adapter().family)
+                    )
+                    worker.start()
+                    worker.join(timeout=5)
+                    self.assertEqual(thread_families, ["posix"])
+                    with compat.platform_adapter_override("posix"):
+                        self.assertEqual(compat.get_platform_adapter().family, "posix")
+                    self.assertEqual(compat.get_platform_adapter().family, "windows")
+                self.assertEqual(compat.get_platform_adapter().family, "posix")
+
+        # Empty OPSCRYER_PLATFORM falls back to os.name check.
+        with patch.dict(os.environ, {"OPSCRYER_PLATFORM": "   "}, clear=False):
+            with patch.object(compat.os, "name", "nt"):
+                self.assertEqual(compat.get_platform_adapter().family, "windows")
+            with patch.object(compat.os, "name", "posix"):
+                self.assertEqual(compat.get_platform_adapter().family, "posix")
+
+    def test_override_cleans_up_on_exception_and_rejects_invalid_inputs(self):
+        with self.assertRaises(RuntimeError):
+            with compat.platform_adapter_override("windows"):
+                self.assertEqual(compat.get_platform_adapter().family, "windows")
+                raise RuntimeError("boom")
+        with patch.dict(os.environ, {"OPSCRYER_PLATFORM": ""}, clear=False), \
+             patch.object(compat.os, "name", "posix"):
+            self.assertEqual(compat.get_platform_adapter().family, "posix")
+
+        for bad in ("", "   ", "solaris"):
+            with self.assertRaises(ValueError):
+                compat.get_platform_adapter(bad)
+            with self.assertRaises(ValueError):
+                with compat.platform_adapter_override(bad):
+                    pass
+        with self.assertRaises(ValueError):
+            with compat.platform_adapter_override(None):
+                pass
+        with self.assertRaises(TypeError):
+            compat.get_platform_adapter(123)
+
+    def test_detect_runtime_capabilities_delegates_to_platform_adapter(self):
+        with patch.object(compat.os, "name", "posix"), \
+             patch.object(compat.shutil, "which", return_value=None):
+            with compat.platform_adapter_override("windows"):
+                self.assertEqual(compat.detect_runtime_capabilities()["os_family"], "windows")
+            with compat.platform_adapter_override("posix"):
+                self.assertEqual(compat.detect_runtime_capabilities()["os_family"], "posix")
+
+    def test_suite_hub_uses_platform_adapter_for_reserved_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            con_dest = Path(directory) / "CON"
+            with compat.platform_adapter_override("windows"):
+                with self.assertRaises(ValueError):
+                    suite_hub._validate_bundle_destination(con_dest, ("index.html",))
+
+    def test_no_scattered_os_name_checks_outside_platform_compat(self):
+        repo_root = Path(compat.__file__).resolve().parent
+        compat_path = Path(compat.__file__).resolve()
+        excluded_dirs = {"tests", ".git", "__pycache__", "node_modules", ".venv", "venv"}
+        violations = []
+        scanned = []
+        for py_file in sorted(repo_root.rglob("*.py")):
+            resolved = py_file.resolve()
+            rel_parts = set(resolved.relative_to(repo_root).parts[:-1])
+            if rel_parts & excluded_dirs:
+                continue
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            scanned.append(resolved)
+            os_name_hits = 0
+            for node in ast.walk(tree):
+                is_os_name = (
+                    isinstance(node, ast.Attribute)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "os"
+                    and node.attr == "name"
+                )
+                is_sys_platform = (
+                    isinstance(node, ast.Attribute)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "sys"
+                    and node.attr == "platform"
+                )
+                is_bad_import = (
+                    isinstance(node, ast.ImportFrom)
+                    and (
+                        (node.module == "os" and any(a.name == "name" for a in node.names))
+                        or (node.module == "sys" and any(a.name == "platform" for a in node.names))
+                    )
+                )
+                if resolved == compat_path:
+                    if is_os_name:
+                        os_name_hits += 1
+                    elif is_sys_platform or is_bad_import:
+                        violations.append(f"{py_file.relative_to(repo_root)}:{getattr(node, 'lineno', 0)}")
+                # Fail if any production module outside platform_compat reads os.name or sys.platform.
+                elif is_os_name or is_sys_platform or is_bad_import:
+                    violations.append(f"{py_file.relative_to(repo_root)}:{getattr(node, 'lineno', 0)}")
+            if resolved == compat_path:
+                self.assertEqual(os_name_hits, 1)
+        self.assertGreater(len(scanned), 10)
+        self.assertEqual(violations, [], f"Found scattered OS checks: {violations}")
 
 
 if __name__ == "__main__":
