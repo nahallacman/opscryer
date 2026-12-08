@@ -1,145 +1,28 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# OpsCryer Architecture
+# OpsCryer v2 Architecture
 
-OpsCryer organizes graph queries, local decision routing, telemetry, security,
-and presentation behind four public Python subsystems. The implementation uses
-the Python standard library and is licensed under Apache License, Version 2.0
-in `LICENSE`.
+OpsCryer v2 decomposes the operations cockpit into four cleanly separated Python planes under `src/opscryer/`, a pluggable zero-build native browser ESM UI under `src/opscryer/static/`, and a Backstage 2.0 frontend plugin under `plugins/opscryer/`.
 
-## 1. Package & Subsystem Organization
+## 1. Package Layout (`src/opscryer/`)
 
-The `opscryer` package provides a stable namespace over the existing top-level
-modules. These modules remain importable for compatibility; shared modules can
-belong to more than one subsystem. Importing a subsystem starts no network
-collection or subprocesses. `opscryer.get_package_architecture_map()` returns an
-independent copy of the subsystem responsibilities and module inventory.
+Every production module is strictly `<= 600` LOC and carries an `# SPDX-License-Identifier: Apache-2.0` header. OS differences are isolated behind a single `os.name` boundary in `src/opscryer/platform.py` (`PlatformAdapter`, `PosixPlatformAdapter`, `WindowsPlatformAdapter`).
 
-| Public subsystem | Responsibilities and implementation |
-| --- | --- |
-| `opscryer.core` | SpatialGraphContract v1 validation, knowledge graph queries, canonical knowledge base (`knowledge_base.py`), and Jev ticket routing (`jev_client.py` + `jev_calibration_eval.py`). Re-exports `KnowledgeGraphBackendEngine` from `opscryer_backend.py`, the client and traversal functions from `jev_client.py`, and progressive graph queries from `dogfood_graph.py`. |
-| `opscryer.live` | Cluster discovery, snapshot health, node metrics, seven RTS currencies, GitOps signals, and grounded operational advice. Wraps `cluster_harvester.py`, `cluster_diff_engine.py`, `live_metrics_poller.py`, `live_currencies.py`, `live_gitops_signals.py`, and `live_advisor.py`. |
-| `opscryer.security` | Telemetry redaction, graph-search airlock policy, container-context audits, OSCAL reports, OpenBao provenance, OIDC posture, and chaos simulations. Re-exports the corresponding security library functions; posture reports describe supplied evidence. |
-| `opscryer.portals` | HTML renderers and application catalogs for the spatial browser, concierge, suite hub, knowledge explorer, metrics, adapter studio, and operations cockpits. Composes the same core, live, and security library surfaces. |
-
-`opscryer_cli.py` is the unified reporting entry point, also installed as
-`opscryer`. All five commands support `--json`; reports pass through the telemetry
-sanitizer before printing. Run these examples from the repository root:
-
-```powershell
-python opscryer_cli.py doctor --json
-python opscryer_cli.py metrics --json
-python opscryer_cli.py metrics --live --json
-python opscryer_cli.py routes --json
-python opscryer_cli.py adapters --adapter local_host --json
-python opscryer_cli.py ask --question "Manifest game server pods are down" --persona household_user --json
-```
-
-`doctor` reports runtime capabilities, package organization, and route counts.
-`metrics` reads a snapshot by default; `--live` permits kubectl collection.
-`routes` lists registered portals and API metadata. `adapters` reports all
-environments or one selected profile. `ask` invokes the ticket concierge;
-personas affect presentation and confer no additional access.
-
-## 2. Single-Token System-1 Jev Decision Tree & Knowledge Graph Lookup Architecture
-
-The architecture separates expensive knowledge authoring from small, bounded
-runtime decisions. In the offline authoring workflow, frontier models help
-organize sanitized evidence into graph nodes, dependency edges, predicate
-definitions, and decision trees. Authors review policy leaves, graph anchors,
-and required IT tickets, then validate and publish the graph/tree artifacts.
-This is an authoring workflow: the repository ships example artifacts and
-validators rather than an automated frontier-model graph builder.
-
-At runtime, a small local laptop model evaluates one boolean predicate at each
-decision node. Application code follows `true_branch` or `false_branch` until a
-leaf supplies the reviewed policy and its `anchor_node_id`. Graph lookup then
-provides related assets, dependencies, runbooks, or escalation paths. The
-knowledge graph backend supplies BM25 search, drilldown, and shortest paths;
-`jev_knowledge_explorer.py` presents knowledge and decision-path evidence.
-
-Single-token describes the intended boolean decision unit. The shipped
-`SystemOneJevClient` in `jev_client.py` returns structured JSON containing
-`predicate_id`, `evaluated_value`, and `calibrated_probability`; its full response
-is not literally one generated token. The default provider uses deterministic
-demo rules. The optional `ollama` provider sends a constrained JSON schema to a
-local `/api/chat` endpoint. Runtime traversal needs no frontier-model call.
-
-`evaluate_ticket_with_jev_tree()` validates the response and traversal structure
-before advancing. Confidence in the chosen boolean must be at least 0.80 (or a
-higher configured/tree threshold); a confident false follows the false branch.
-Invalid JSON, mismatched predicates, malformed branches, cycles, provider errors,
-and low confidence stop at `human_escalation` with direct access denied. A valid
-leaf preserves its access policy and required tickets. Model confidence needs
-evaluation against labeled examples; demo probabilities are synthetic.
-
-## 3. Live Telemetry & Metrics Poller vs. Sanitized Snapshot Airlock
-
-`live_metrics_poller.py` aggregates observations through
-`poll_live_cluster_metrics(allow_kubectl=False, ttl_seconds=10, catalog=None)`.
-It reports node CPU/RAM and readiness, namespace pod pressure, health, and seven
-RTS currencies. Normal calls read the bundled sanitized snapshot, or a supplied
-catalog. Explicit `allow_kubectl=True` permits bounded, read-only collection via
-`cluster_harvester.py`; collection failure returns a labeled snapshot fallback.
-Responses expose `telemetry_mode`, `live_kubectl_active`, and `freshness_label`.
-The TTL cache returns independent copies and does not start a background daemon.
-The `/metrics-live` portal consumes `/api/v1/live-metrics`; `live=1` opts into
-collection. Snapshot provenance must be considered when interpreting health.
-
-The sanitized snapshot airlock consists of two separate boundaries:
-
-1. `telemetry_sanitizer.py` recursively redacts payloads without mutating their
-   inputs. Authorized telemetry must be sanitized before rendering, logging,
-   exporting, or sending it to a model. Public WAN IPv4 becomes `203.0.113.1`,
-   MAC suffixes become `AA:BB:CC:XX:XX:XX`, and credential material is redacted.
-   RFC 1918 LAN addresses and `.cluster.example.org` names remain usable. Credentials and
-   environment secret files stay outside the checkout.
-2. `security_airlock.py` gates graph-only manifest/dependency discovery through
-   `evaluate_code_search_airlock()`. Secret-hunting indicators and unsupported
-   intent fail closed before graph lookup. Allowed requests receive restricted
-   graph identity metadata and escalation paths. The separate
-   `audit_container_security_context()` checks supplied container settings.
-
-The poller gathers and summarizes evidence; sanitization controls disclosure;
-the search airlock controls allowed query intent. Redaction alone grants no
-access. The poller sanitizes catalogs and final reports, while advisor and
-concierge flows apply the query airlock before returning grounded answers.
-`live_poller.py` separately supports continuous snapshot polling and atomic
-catalog export, retaining the last known-good live snapshot on collection failure.
-
-## 4. Multi-Environment Compatibility Adapters & OpenAPI 3.1 Contract
-
-`environment_adapters.py` normalizes parsed infrastructure inventories into
-sanitized, validated SpatialGraphContract v1 catalogs with nodes, edges, graph
-anchors, and RTS currency metadata. Its adapters use supplied data or offline
-reference examples. They do not execute deployment tools or discover hosts.
-
-| Environment | Profile | Input and graph mapping |
+| Plane | Modules | Responsibilities |
 | --- | --- | --- |
-| Kubernetes | `kubernetes` | Bundled Kubernetes reference catalog; live cluster inventory is collected separately by the explicit harvester/poller path. |
-| Docker Compose | `docker_compose` | Parsed Compose specifications mapped into services, containers, networks, volumes, and dependencies. |
-| Terraform / OpenTofu | `terraform` | Resource lists, state, or JSON plans mapped into infrastructure resources and relationships. |
-| Local Laptop Host | `local_host` | Host hardware, local services, and installed model inventories mapped into CPU/RAM/GPU, service, and model relationships. |
+| Root | `config.py`, `platform.py`, `ui_host.py`, `cli.py` | 4-tier PyYAML configuration + secret redaction, OOP OS adapter, pluggable static UI host (`OPSCRYER_UI_DIR`), and `opscryer` CLI. |
+| `core/` | `contract.py`, `graph_engine.py`, `layers.py`, `dataset_tree.py`, `layout.py`, `spatial_2d.py`, `spatial_3d.py`, `archetypes.py`, `event_bus.py` | `SpatialGraphContract v1` schema/validator, BM25/BFS/drilldown engine, 7-level/6-color taxonomy, DFS-interval dataset tree, workspace presets, 2D & 2.5D/3D spatial layouts, SVG-sanitized unit archetypes, and SSE ring buffer (`MAX_CONCURRENT_SSE_STREAMS = 16`). |
+| `security/` | `mls.py`, `airlock.py`, `sanitizer.py`, `guardrails.py`, `host_snapshot.py`, `headers.py` | Bell-LaPadula MLS dominance + gateway catalog/JSON/SSE filtering, container security-context audit & code-search airlock, telemetry sanitizer, RFC-3986 credential guardrails, `OPSCRYER_HOST_SNAPSHOT` validation, Host/Origin/Bearer/1 MiB guards, and fail-closed Backstage CSP (`OPSCRYER_ALLOWED_FRAME_ANCESTORS`). |
+| `adapters/` | `http_client.py`, `k8s_harvester.py`, `cluster_diff.py`, `metrics_poller.py`, `poller.py`, `prom_loki.py`, `brain_proxy.py`, `webhooks.py`, `registry.py`, `task_cast.py`, `mcp_bridge.py` | Loopback-proxy-bypass HTTP transport, read-only `kubectl` harvester, catalog diffing, Prometheus exposition + node exporter polling (`UNAVAILABLE_NO_EXPORTER`), continuous watch poller, Prometheus/Loki adapter, SSRF-hardened Brain proxy, webhooks, environment adapter registry, `meshworks.cast` delegation (`task_cast.py`), and read-only Graph MCP (`mcp_bridge.py`). |
+| `api/` | `service.py`, `app.py` | Framework-agnostic `OpsCryerService` serving all ~28 core GET routes and 5 core POST routes, plus FastAPI + Pydantic v2 + Uvicorn ASGI factory (`create_app`, `opscryer-server`). |
 
-`build_adapter_compatibility_catalog()` supplies the catalog and compatibility
-matrix. The `/adapters` studio and `/api/v1/environment-adapters?adapter=local_host`
-expose these views. Inventory and model presence do not establish live usage or
-inference health; unmeasured currencies are labeled accordingly.
+## 2. Pluggable Zero-Build ESM UI & Backstage CSP
 
-`openapi_spec.py` builds the OpenAPI 3.1.0 browser contract with
-`build_openapi_v3_spec()`. The browser serves it at `GET /api/v1/openapi.json`,
-and `/docs` provides the interactive endpoint reference. `route_registry.py`
-records the HTML routes, API paths, and allowed query parameters used for routing
-and CLI inspection. Start the browser with:
+- Default UI lives in `src/opscryer/static/` (`index.html`, `styles/*.css`, `js/*.js`).
+- Zero inline `<script>`, zero `on*=` attributes, zero external CDNs or fonts.
+- `PluggableUIHost` (`src/opscryer/ui_host.py`) resolves `OPSCRYER_UI_DIR` (falling back to the packaged UI), refuses symlinks and path traversal (`is_relative_to`), and serves `GET /api/v1/ui/bootstrap` with allowed Backstage host origins.
+- `security/headers.py` builds strict CSP (`default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; ...`). Without valid `OPSCRYER_ALLOWED_FRAME_ANCESTORS` (or legacy `OPSCRYER_FRAME_ANCESTORS`), it emits `frame-ancestors 'none'` and `X-Frame-Options: DENY`. Wildcards (`*`) or malformed origins fail closed.
 
-```powershell
-python opscryer_browser.py --serve --port 8088
-```
+## 3. MLS & Air-Gap Enforcement
 
-The contract describes read-only GET operations, query parameters, and JSON
-responses, including 400 validation errors and applicable 403 airlock blocks.
-Unknown, repeated, or malformed query parameters are rejected. Response schemas
-currently allow generic JSON objects, so endpoint behavior and provenance still
-matter to consumers. The spatial graph artifact contract and the HTTP OpenAPI
-contract are separate: the former validates graph data, the latter describes
-browser endpoints. The full backend in-process dispatcher needs an HTTP adapter
-for remote use; the browser hosts its own registered API surfaces.
+- Every catalog, drilldown, shortest-path, search, levels, dataset tree, spatial layout, Brain proxy response, task cast, MCP query, and SSE stream passes through `opscryer.security.mls`.
+- `scripts/ci_verify.py` verifies static UI assets via `meshworks.airgap.scan_static_ui_bundle_for_external_urls()` and executes unit tests inside `meshworks.airgap.enforce_airgap_socket_trap()`.

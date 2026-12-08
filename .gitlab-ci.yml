@@ -1,0 +1,28 @@
+workflow:
+  rules:
+    # Run branch pipelines on feature pushes/main and tag pipelines for SemVer releases
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+include:
+  - component: gitlab.home.arpa/devops/components/gitlab-ci-components/golden-path-container-service@main
+    inputs:
+      app_name: "opscryer"
+      python_image: "harbor.home.arpa/dockerhub-proxy/python:3.11"
+      verify_script: "scripts/ci_verify.py"
+      dockerfile: "Dockerfile.opscryer"
+      image_name: "harbor.home.arpa/library/opscryer"
+      dev_kustomize_dir: "apps/opscryer/overlays/dev"
+      prod_kustomize_dir: "apps/opscryer/overlays/prod"
+      dev_smoke_url: "http://opscryer.opscryer-dev.svc.cluster.local:8088"
+      smoke_paths: "/healthz,/readyz,/api/v1/ui/bootstrap,/api/v1/workspace/config,/api/v1/datasets/tree"
+  - component: gitlab.home.arpa/devops/components/gitlab-ci-components/validate-skills-hygiene@main
+    inputs:
+      stage: test
+      skills_dir: ".ai/skills"
+      require_project_json: true
+  - component: gitlab.home.arpa/devops/components/gitlab-ci-components/scan-skills-skillspector@main
+    inputs:
+      stage: test
+      skills_dir: ".ai/skills"
+      max_risk_score: 50

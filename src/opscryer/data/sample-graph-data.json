@@ -1,0 +1,453 @@
+{
+  "schema_version": "1.0-separable-spatial-graph-contract",
+  "piece_role": "PIECE_A_FRONTEND_SPATIAL_BROWSER_DEMO_DATASET",
+  "backend_coupled": false,
+  "node_count": 13,
+  "edge_count": 13,
+  "nodes": [
+    {
+      "id": "root-company",
+      "label": "Acme Cloud Systems (Demo Organization Root)",
+      "kind": "company_root",
+      "domain": "company_org",
+      "section": "z0_overview",
+      "level_index": 0,
+      "summary": "Standalone demo root node for the OpsCryer v2 Spatial Information Tree Browser.",
+      "primary_url": "https://example.org/acme-root",
+      "drilldown_children": [
+        "team-demo-platform",
+        "team-demo-security",
+        "proc-demo-cicd",
+        "deploy-demo-k8s",
+        "hw-demo-gpu-node"
+      ],
+      "control_plane_urls": [
+        {
+          "label": "Git Portal (Demo)",
+          "url": "https://example.org/git",
+          "system": "git"
+        },
+        {
+          "label": "Metrics Cockpit (Demo)",
+          "url": "https://example.org/metrics",
+          "system": "metrics"
+        }
+      ]
+    },
+    {
+      "id": "team-demo-platform",
+      "label": "Platform & Spatial UX Engineering (Demo Team)",
+      "kind": "company_team",
+      "domain": "company_org",
+      "section": "section_1_company",
+      "level_index": 1,
+      "summary": "3 human engineers + 1 AI assistant unit building cloud-native spatial tools.",
+      "primary_url": "https://example.org/teams/platform",
+      "drilldown_children": [
+        "proj-demo-spatial-ui",
+        "unit-demo-orchestrator",
+        "kb-db-001",
+        "kb-stor-007",
+        "kb-obs-003"
+      ],
+      "control_plane_urls": [
+        {
+          "label": "Team Board",
+          "url": "https://example.org/teams/platform",
+          "system": "board"
+        }
+      ]
+    },
+    {
+      "id": "team-demo-security",
+      "label": "Zero-Trust Identity & Policy Team (Demo Team)",
+      "kind": "company_team",
+      "domain": "company_org",
+      "section": "section_1_company",
+      "level_index": 1,
+      "summary": "Manages OIDC authentication, secret rotation, and workload policy gates.",
+      "primary_url": "https://example.org/teams/security",
+      "drilldown_children": [
+        "proc-demo-secret-policy",
+        "kb-db-001",
+        "kb-iam-008",
+        "deploy-demo-k8s"
+      ],
+      "control_plane_urls": [
+        {
+          "label": "SSO Console (Demo)",
+          "url": "https://example.org/sso",
+          "system": "sso"
+        }
+      ]
+    },
+    {
+      "id": "proj-demo-spatial-ui",
+      "label": "Spatial Information Tree Browser (Demo Project)",
+      "kind": "engineering_project",
+      "domain": "company_org",
+      "section": "section_2_projects",
+      "level_index": 2,
+      "summary": "Zero-build ESM spatial graph browser with encapsulated layer boxes and RTS tactical HUD.",
+      "primary_url": "https://example.org/projects/spatial-ui",
+      "drilldown_children": [
+        "deploy-demo-k8s",
+        "hw-demo-gpu-node"
+      ],
+      "control_plane_urls": [
+        {
+          "label": "Project Repo",
+          "url": "https://example.org/projects/spatial-ui",
+          "system": "git"
+        }
+      ]
+    },
+    {
+      "id": "unit-demo-orchestrator",
+      "label": "demo-ai-unit-01 (Autonomous AI Assistant)",
+      "kind": "ai_agent_unit",
+      "domain": "company_org",
+      "section": "section_1_company",
+      "level_index": 2,
+      "summary": "Sample AI agent unit demonstrating live telemetry meters and cognitive health state.",
+      "primary_url": "https://example.org/units/demo-01",
+      "drilldown_children": [
+        "hw-demo-gpu-node"
+      ],
+      "rts_ai_unit_telemetry": {
+        "unit_id": "unit-demo-orchestrator",
+        "handle": "demo-ai-unit-01",
+        "compute_routing": {
+          "routing_mode": "LOCAL_HARDWARE_GPU",
+          "routing_badge": "LOCAL DEMO GPU (0 Cloud Tokens)",
+          "active_model": "nemotron-mini:4b"
+        },
+        "dispatched_prompt": "[DEMO CARD] Verify SpatialGraphContract v1 adapter decoupling.",
+        "behavioral_health": {
+          "state": "NOMINAL",
+          "sla_utilization_pct": 42.0
+        },
+        "hardware_utilization": {
+          "cpu_percent": 31.5,
+          "gpu_util_percent": 58.0,
+          "ram_used_gib": 4.2
+        }
+      }
+    },
+    {
+      "id": "proc-demo-cicd",
+      "label": "Golden Path 3-Tier CI/CD Pipeline (Demo Process)",
+      "kind": "operational_process",
+      "domain": "processes_workflows",
+      "section": "section_4_processes",
+      "level_index": 1,
+      "summary": "Standardized lint -> test -> build -> GitOps deploy workflow for 3-tier web apps.",
+      "steps": [
+        "1. Run unit tests & lint",
+        "2. Build container images",
+        "3. Sync GitOps manifests"
+      ],
+      "primary_url": "https://example.org/processes/cicd",
+      "drilldown_children": [
+        "deploy-demo-k8s"
+      ]
+    },
+    {
+      "id": "proc-demo-secret-policy",
+      "label": "Zero-Knowledge DB Credential Policy (Demo Process)",
+      "kind": "operational_process",
+      "domain": "processes_workflows",
+      "section": "section_4_processes",
+      "level_index": 2,
+      "summary": "Prohibits static human DB passwords; binds workload secrets via ExternalSecret.",
+      "steps": [
+        "1. Specify target deployment",
+        "2. File ticket IT-DEMO-DB-01",
+        "3. Inject ExternalSecret"
+      ],
+      "primary_url": "https://example.org/processes/secrets",
+      "drilldown_children": [
+        "deploy-demo-k8s"
+      ]
+    },
+    {
+      "id": "kb-db-001",
+      "label": "KB-DB-001: PostgreSQL High-Availability Runbook (CNPG & Vault)",
+      "kind": "knowledge_article",
+      "domain": "processes_workflows",
+      "section": "section_4_processes",
+      "level_index": 2,
+      "summary": "Declare a CloudNativePG Cluster on replicated block storage and inject credentials from Vault via ExternalSecret.",
+      "steps": [
+        "1. Provision replicated block storage class",
+        "2. Declare postgresql.cnpg.io/v1 Cluster manifest",
+        "3. Bind ExternalSecret and automated reloader annotation"
+      ],
+      "primary_url": "https://example.org/kb/KB-DB-001",
+      "drilldown_children": [
+        "deploy-demo-k8s"
+      ]
+    },
+    {
+      "id": "kb-stor-007",
+      "label": "KB-STOR-007: Persistent Volume & Snapshot Policy",
+      "kind": "knowledge_article",
+      "domain": "processes_workflows",
+      "section": "section_4_processes",
+      "level_index": 2,
+      "summary": "Bind PersistentVolumeClaims via CSI drivers for block RWO databases and shared RWX volumes.",
+      "steps": [
+        "1. Choose block RWO or shared RWX StorageClass",
+        "2. Declare PersistentVolumeClaim in GitOps manifest",
+        "3. Verify PVC Bound status and snapshot schedule"
+      ],
+      "primary_url": "https://example.org/kb/KB-STOR-007",
+      "drilldown_children": [
+        "deploy-demo-k8s"
+      ]
+    },
+    {
+      "id": "kb-iam-008",
+      "label": "KB-IAM-008: OIDC Authentication & Zero-Trust Ingress",
+      "kind": "knowledge_article",
+      "domain": "processes_workflows",
+      "section": "section_4_processes",
+      "level_index": 2,
+      "summary": "Register an OAuth2/OIDC provider, enforce forward-auth or PKCE delegation, and inject client secrets via ExternalSecret.",
+      "steps": [
+        "1. Register OAuth2/OIDC client in identity provider",
+        "2. Configure strict CSP frame-ancestors for Backstage embed",
+        "3. Verify non-root container securityContext compliance"
+      ],
+      "primary_url": "https://example.org/kb/KB-IAM-008",
+      "drilldown_children": [
+        "deploy-demo-k8s"
+      ]
+    },
+    {
+      "id": "kb-obs-003",
+      "label": "KB-OBS-003: Prometheus & Loki Golden Signals Runbook",
+      "kind": "knowledge_article",
+      "domain": "processes_workflows",
+      "section": "section_4_processes",
+      "level_index": 2,
+      "summary": "Inspect pod readiness, service routing, and Prometheus/Loki golden signals to isolate latency and error spikes.",
+      "steps": [
+        "1. Inspect deployment replica readiness and pod restarts",
+        "2. Query Prometheus golden signal rates and latency percentiles",
+        "3. Correlate Loki error bursts with recent GitOps rollouts"
+      ],
+      "primary_url": "https://example.org/kb/KB-OBS-003",
+      "drilldown_children": [
+        "deploy-demo-k8s",
+        "hw-demo-gpu-node"
+      ]
+    },
+    {
+      "id": "deploy-demo-k8s",
+      "label": "app-production Namespace (Demo K8s Deployment)",
+      "kind": "kubernetes_deployment",
+      "domain": "deployments_k8s",
+      "section": "section_5_deployments",
+      "level_index": 2,
+      "namespace": "app-production",
+      "summary": "Runs OpsCryer gateway pod, graph API pod, and CloudNativePG database cluster.",
+      "workloads": [
+        "deploy/spatial-browser",
+        "deploy/graph-api",
+        "cluster/postgres-ha"
+      ],
+      "primary_url": "https://example.org/k8s/app-production",
+      "drilldown_children": [
+        "hw-demo-gpu-node"
+      ]
+    },
+    {
+      "id": "hw-demo-gpu-node",
+      "label": "gpu-worker-01 (Demo Compute & Memory Node)",
+      "kind": "physical_hardware",
+      "domain": "hardware_topology",
+      "section": "section_6_hardware",
+      "level_index": 3,
+      "ip_address": "192.0.2.10",
+      "specs": "16-Core CPU • 64 GiB RAM • 16 GB Local GPU VRAM",
+      "summary": "Hosts in-memory graph cache and local LLM inference worker.",
+      "primary_url": "https://example.org/hardware/gpu-worker-01",
+      "drilldown_children": []
+    }
+  ],
+  "edges": [
+    { "source": "root-company", "target": "team-demo-platform", "relation": "contains_team" },
+    { "source": "root-company", "target": "team-demo-security", "relation": "contains_team" },
+    { "source": "team-demo-platform", "target": "proj-demo-spatial-ui", "relation": "owns_project" },
+    { "source": "team-demo-platform", "target": "unit-demo-orchestrator", "relation": "supervises_ai_unit" },
+    { "source": "team-demo-security", "target": "proc-demo-secret-policy", "relation": "governs_process" },
+    { "source": "team-demo-platform", "target": "kb-db-001", "relation": "authors_runbook" },
+    { "source": "team-demo-security", "target": "kb-db-001", "relation": "governs_process" },
+    { "source": "kb-db-001", "target": "deploy-demo-k8s", "relation": "deploys_to" },
+    { "source": "kb-stor-007", "target": "deploy-demo-k8s", "relation": "provisions_storage" },
+    { "source": "kb-iam-008", "target": "deploy-demo-k8s", "relation": "secures_ingress" },
+    { "source": "kb-obs-003", "target": "deploy-demo-k8s", "relation": "monitors_workload" },
+    { "source": "proc-demo-cicd", "target": "deploy-demo-k8s", "relation": "deploys_to" },
+    { "source": "deploy-demo-k8s", "target": "hw-demo-gpu-node", "relation": "runs_on_hardware" }
+  ],
+  "rts_currencies": [
+    {
+      "currency_id": "nodes",
+      "icon": "🖥️",
+      "label": "Nodes",
+      "display_value": "3/3 Ready",
+      "supply_kind": "supply_cap",
+      "hex_color": "#22C55E",
+      "available": true,
+      "dropdown_items": [
+        { "label": "gpu-worker-01 (16c/64GiB/16GB GPU)", "value": "READY • 22% CPU", "target_id": "hw-demo-gpu-node" },
+        { "label": "control-plane-01 (K8s Quorum)", "value": "READY • 48% CPU", "target_id": "deploy-demo-k8s" }
+      ]
+    },
+    {
+      "currency_id": "cpu_load",
+      "icon": "⚡",
+      "label": "CPU Load",
+      "display_value": "24% Avg",
+      "supply_kind": "currency_rate",
+      "hex_color": "#22C55E",
+      "available": true,
+      "dropdown_items": [
+        { "label": "gpu-worker-01 Compute", "value": "22% (3.5/16c)", "target_id": "hw-demo-gpu-node" },
+        { "label": "app-production Pods", "value": "19% (1.5c)", "target_id": "deploy-demo-k8s" }
+      ]
+    },
+    {
+      "currency_id": "ram_load",
+      "icon": "🧠",
+      "label": "RAM Load",
+      "display_value": "54% Pool",
+      "supply_kind": "currency_rate",
+      "hex_color": "#38BDF8",
+      "available": true,
+      "dropdown_items": [
+        { "label": "gpu-worker-01 Memory Pool", "value": "34.5/64 GiB", "target_id": "hw-demo-gpu-node" },
+        { "label": "Graph Cache", "value": "0.4/8.0 GiB", "target_id": "proj-demo-spatial-ui" }
+      ]
+    },
+    {
+      "currency_id": "network_load",
+      "icon": "🌐",
+      "label": "Net Load %",
+      "display_value": "11% Enclave",
+      "supply_kind": "currency_rate",
+      "hex_color": "#22C55E",
+      "available": true,
+      "dropdown_items": [
+        { "label": "App Enclave Ingress", "value": "14% (350 Mbps)", "target_id": "deploy-demo-k8s" },
+        { "label": "Compute Fabric", "value": "8% (200 Mbps)", "target_id": "hw-demo-gpu-node" }
+      ]
+    },
+    {
+      "currency_id": "build_supply",
+      "icon": "⚙️",
+      "label": "Build Supply",
+      "display_value": "4/5 Slots (1 Queued)",
+      "supply_kind": "food_supply",
+      "hex_color": "#F59E0B",
+      "available": true,
+      "dropdown_items": [
+        { "label": "CI Runner Pool", "value": "4/5 Slots Busy", "target_id": "proc-demo-cicd" },
+        { "label": "Queued Pipeline Builds", "value": "1 Queued", "target_id": "proj-demo-spatial-ui" }
+      ]
+    },
+    {
+      "currency_id": "renovate_failures",
+      "icon": "🔧",
+      "label": "Renovate",
+      "display_value": "0 Fail / 4 Open",
+      "supply_kind": "upkeep_alert",
+      "hex_color": "#22C55E",
+      "available": true,
+      "dropdown_items": [
+        { "label": "Failing Upgrades", "value": "0 Failing", "target_id": "proc-demo-cicd" },
+        { "label": "Minor SemVer Bumps", "value": "3 Mergeable", "target_id": "proj-demo-spatial-ui" }
+      ]
+    },
+    {
+      "currency_id": "open_mrs",
+      "icon": "📬",
+      "label": "Open MRs",
+      "display_value": "7 Open (4 Ready)",
+      "supply_kind": "production_queue",
+      "hex_color": "#38BDF8",
+      "available": true,
+      "dropdown_items": [
+        { "label": "Ready to Merge", "value": "4 Ready", "target_id": "proj-demo-spatial-ui" },
+        { "label": "CI Pipelines Running", "value": "2 Active", "target_id": "proc-demo-cicd" }
+      ]
+    }
+  ],
+  "object_archetypes": {
+    "company_root": {
+      "archetype_id": "SYSTEM_ROOT",
+      "archetype_title": "Platform Architecture Root",
+      "crest_icon": "◈",
+      "border_color": "#38BDF8",
+      "vital_label": "Ecosystem Readiness",
+      "vital_pct": 98
+    },
+    "company_team": {
+      "archetype_id": "ENGINEERING_TEAM",
+      "archetype_title": "Engineering Team",
+      "crest_icon": "⬢",
+      "border_color": "#60A5FA",
+      "vital_label": "Team Sprint Capacity",
+      "vital_pct": 94
+    },
+    "engineering_project": {
+      "archetype_id": "PROJECT_REPO",
+      "archetype_title": "Engineering Project",
+      "crest_icon": "⌘",
+      "border_color": "#A855F7",
+      "vital_label": "Pipeline Gate Health",
+      "vital_pct": 97
+    },
+    "ai_agent_unit": {
+      "archetype_id": "AI_AGENT_UNIT",
+      "archetype_title": "Autonomous AI Unit",
+      "crest_icon": "◉",
+      "border_color": "#22C55E",
+      "vital_label": "Cognitive Grounding SLA",
+      "vital_pct": 96
+    },
+    "operational_process": {
+      "archetype_id": "PROCESS_SPEC",
+      "archetype_title": "Operating Process",
+      "crest_icon": "⎇",
+      "border_color": "#14B8A6",
+      "vital_label": "Policy Coverage",
+      "vital_pct": 100
+    },
+    "knowledge_article": {
+      "archetype_id": "KNOWLEDGE_SPEC",
+      "archetype_title": "Runbook & Spec",
+      "crest_icon": "☷",
+      "border_color": "#38BDF8",
+      "vital_label": "Runbook Freshness",
+      "vital_pct": 100
+    },
+    "kubernetes_deployment": {
+      "archetype_id": "CLUSTER_WORKLOAD",
+      "archetype_title": "Cluster Workload",
+      "crest_icon": "☸",
+      "border_color": "#06B6D4",
+      "vital_label": "Replica Readiness",
+      "vital_pct": 95
+    },
+    "physical_hardware": {
+      "archetype_id": "COMPUTE_NODE",
+      "archetype_title": "Compute & GPU Node",
+      "crest_icon": "▤",
+      "border_color": "#F59E0B",
+      "vital_label": "Thermal & RAM Headroom",
+      "vital_pct": 88
+    }
+  }
+}

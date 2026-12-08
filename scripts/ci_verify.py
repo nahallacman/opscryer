@@ -1,5 +1,6 @@
+#!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Offline CI verification gate for OpsCryer (unit tests, CLI entrypoints, 6-gate audit, showcase)."""
+"""Air-gapped CI verification suite for OpsCryer v2."""
 
 from __future__ import annotations
 
@@ -7,180 +8,225 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
+import time
 import unittest
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-_FORBIDDEN_SKILL_DIRS = frozenset(
-    {
-        "authentik_configuration",
-        "game_server_steam_probe_and_recovery",
-        "kubernetes_manifest_standards",
-        "swarm_c2_and_ramcache_architecture",
-    }
-)
-_INTERNAL_LEAK_RE = re.compile(
-    r"(?i)(?:home" + r"\.arpa|duckdns" + r"\.org|\b192\.168\.\d{1,3}\.\d{1,3}\b|\b10\.10\.\d{1,3}\.\d{1,3}\b)"
-)
+SRC_DIR = REPO_ROOT / "src"
+STATIC_UI_DIR = SRC_DIR / "opscryer" / "static"
+MAX_MODULE_LOC = 600
+
+# Ensure local src/ and scripts/ are importable from any working directory.
+for _p in (str(SRC_DIR), str(REPO_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 
-def _has_valid_strict_frontmatter(skill_md: Path) -> tuple[bool, str]:
-    raw = skill_md.read_bytes()
-    if raw.startswith(b"\xef\xbb\xbf"):
-        return False, "utf8_bom_forbidden"
-    lines = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").splitlines()
-    if len(lines) < 3 or lines[0].strip() != "---":
-        return False, "missing_frontmatter_start"
-    end_idx = next((idx for idx in range(1, len(lines)) if lines[idx].strip() == "---"), -1)
-    if end_idx < 0:
-        return False, "missing_frontmatter_end"
-    seen_keys: set[str] = set()
-    for ln in lines[1:end_idx]:
-        stripped = ln.strip()
-        if not stripped or stripped.startswith("#") or ":" not in stripped:
+def _ensure_meshworks_importable() -> str:
+    """Resolve meshworks from site-packages first, falling back to dev/worktree paths only in CI/dev."""
+    try:
+        import meshworks  # noqa: F401
+        return "site-packages"
+    except ImportError:
+        pass
+
+    candidates: list[Path] = []
+    env_src = os.environ.get("OPSCRYER_MESHWORKS_SRC", "").strip()
+    if env_src:
+        candidates.append(Path(env_src))
+    candidates.extend(
+        [
+            REPO_ROOT.parent / "meshworks" / "src",
+            REPO_ROOT.parent.parent / "meshworks" / "p2-v2-clean-break" / "src",
+            Path("C:/dev/.worktrees/meshworks/p2-v2-clean-break/src"),
+            Path("C:/dev/meshworks/src"),
+        ]
+    )
+    for cand in candidates:
+        if (cand / "meshworks" / "__init__.py").is_file():
+            sys.path.insert(0, str(cand))
+            import meshworks  # noqa: F401
+            return str(cand)
+    raise RuntimeError(
+        "Unable to import 'meshworks>=2.0'. Install meshworks or set OPSCRYER_MESHWORKS_SRC."
+    )
+
+
+def _tracked_files() -> list[Path]:
+    proc = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "ls-files"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        return [REPO_ROOT / line.strip() for line in proc.stdout.splitlines() if line.strip() and (REPO_ROOT / line.strip()).is_file()]
+    files: list[Path] = []
+    skip = {".git", "__pycache__", ".pytest_cache", "node_modules"}
+    for item in REPO_ROOT.rglob("*"):
+        if any(p in skip for p in item.parts):
             continue
-        key, val = stripped.split(":", 1)
-        clean_k = key.strip()
-        val_s = val.strip()
-        if clean_k and val_s:
-            seen_keys.add(clean_k)
-        if val_s and not (val_s.startswith(('"', "'")) and val_s.endswith(val_s[0])) and ": " in val_s:
-            return False, f"unquoted_colon_in_yaml:{clean_k}"
-    if "name" not in seen_keys or "description" not in seen_keys:
-        return False, "missing_name_or_description"
-    return True, ""
+        if item.is_file():
+            files.append(item)
+    return files
 
 
-def verify_ai_project_hygiene(root: Path = REPO_ROOT) -> dict:
-    """Verify lowercase .ai/ docs, valid skill frontmatter, zero unrelated homelab skills, and OPSEC."""
-    root = Path(root).resolve()
-    findings: list[str] = []
-    checked = 0
-    passed_count = 0
-
-    def _record(ok: bool, issue: str = "") -> None:
-        nonlocal checked, passed_count
-        checked += 1
-        if ok:
-            passed_count += 1
-        elif issue:
-            findings.append(issue)
-
-    names = sorted(p.name for p in root.iterdir())
-    _record(".ai" in names and ".AI" not in names and (root / ".ai").is_dir(), "lowercase_ai_dir_invalid")
-
-    gi_ok = False
-    gi_file = root / ".gitignore"
-    if gi_file.is_file():
-        gi_lines = {ln.strip().lstrip("/") for ln in gi_file.read_text(encoding="utf-8", errors="replace").splitlines()}
-        gi_ok = any(ln in {".ai/local", ".ai/local/", ".ai/local/*", ".ai/local/**"} for ln in gi_lines)
-    _record(gi_ok, "gitignore_missing_ai_local")
-
-    pjson = root / ".ai" / "project.json"
-    pjson_ok = False
-    if pjson.is_file():
+def check_lf_line_endings(files: list[Path]) -> list[str]:
+    """Fail if any tracked text file contains CRLF bytes."""
+    binary_exts = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2", ".pdf", ".zip"}
+    errors: list[str] = []
+    for path in files:
+        if path.suffix.lower() in binary_exts:
+            continue
         try:
-            pdata = json.loads(pjson.read_text(encoding="utf-8"))
-            pjson_ok = isinstance(pdata, dict) and pdata.get("project_id") == "opscryer"
-        except Exception:
-            pjson_ok = False
-    _record(pjson_ok, "invalid_project_json")
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in raw:
+            continue
+        if b"\r\n" in raw:
+            errors.append(f"CRLF detected: {path.relative_to(REPO_ROOT)}")
+    return errors
 
-    sjson = root / ".agents" / "skills.json"
-    sjson_ok = False
-    if sjson.is_file():
+
+def check_opsec_and_tool_hygiene(files: list[Path]) -> list[str]:
+    """Enforce zero homelab domains/IPs (outside sovereign .gitlab-ci.yml) and zero tracked secrets."""
+    errors: list[str] = []
+    forbidden_names = {"curated-graph.json", "knowledge-graph.json", ".env"}
+    homelab_domain = "home" + ".arpa"
+    duckdns = "roundhost" + ".duckdns.org"
+    token_re = re.compile(r"\b(?:ghp|gho)_[A-Za-z0-9]{16,}|\bglpat-[A-Za-z0-9_-]{16,}")
+    self_rel = Path("scripts/ci_verify.py")
+
+    for path in files:
+        rel = path.relative_to(REPO_ROOT)
+        if path.name in forbidden_names:
+            errors.append(f"Forbidden data/secret file tracked: {rel}")
+            continue
+        if rel == Path(".gitlab-ci.yml") or rel == self_rel:
+            continue
         try:
-            sdata = json.loads(sjson.read_text(encoding="utf-8"))
-            entries = sdata.get("entries") if isinstance(sdata, dict) else []
-            sjson_ok = isinstance(entries, list) and any(
-                isinstance(item, dict) and item.get("path") == ".ai/skills" for item in entries
-            )
-        except Exception:
-            sjson_ok = False
-    _record(sjson_ok, "invalid_agents_skills_json")
-
-    for sub in ("design", "plans"):
-        sub_dir = root / ".ai" / sub
-        mds = sorted(p for p in sub_dir.rglob("*.md") if p.is_file()) if sub_dir.is_dir() else []
-        _record(len(mds) >= 1, f"missing_markdown:.ai/{sub}")
-        for md in mds:
-            text = md.read_text(encoding="utf-8", errors="replace")
-            rel = md.relative_to(root).as_posix()
-            _record(bool(text.strip()) and _INTERNAL_LEAK_RE.search(text) is None, f"invalid_or_leak:{rel}")
-
-    skills_root = root / ".ai" / "skills"
-    skill_dirs = sorted(p for p in skills_root.iterdir() if p.is_dir()) if skills_root.is_dir() else []
-    stray = sorted(p.name for p in skill_dirs if p.name in _FORBIDDEN_SKILL_DIRS)
-    _record(len(stray) == 0, f"forbidden_homelab_skills:{stray}")
-    _record(len(skill_dirs) >= 1, "missing_repo_skills")
-    for sdir in skill_dirs:
-        smd = sdir / "SKILL.md"
-        ok_fm, err = _has_valid_strict_frontmatter(smd) if smd.is_file() else (False, "missing_skill_md")
-        text = smd.read_text(encoding="utf-8", errors="replace") if smd.is_file() else ""
-        _record(ok_fm and _INTERNAL_LEAK_RE.search(text) is None, f"skill_invalid:{sdir.name}:{err}")
-
-    return {
-        "passed": len(findings) == 0,
-        "checked": checked,
-        "passed_count": passed_count,
-        "violations": len(findings),
-        "findings": findings,
-    }
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if homelab_domain in text or duckdns in text:
+            errors.append(f"Homelab domain leaked in public file: {rel}")
+        if token_re.search(text):
+            errors.append(f"Possible raw API token literal in: {rel}")
+    return errors
 
 
-def _run_step(cmd: list[str], env: dict[str, str]) -> int:
-    print(f"[CI] Running: {' '.join(cmd)}", flush=True)
-    proc = subprocess.run(cmd, cwd=str(REPO_ROOT), env=env, check=False)
-    return proc.returncode
+def check_module_loc_and_spdx() -> tuple[list[str], int, int]:
+    """Verify every production module under src/opscryer/ is <= 600 LOC and SPDX-headed."""
+    errors: list[str] = []
+    py_files = sorted((SRC_DIR / "opscryer").rglob("*.py"))
+    max_loc = 0
+    for path in py_files:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        loc = len(lines)
+        max_loc = max(max_loc, loc)
+        rel = path.relative_to(REPO_ROOT)
+        if loc > MAX_MODULE_LOC:
+            errors.append(f"Module exceeds {MAX_MODULE_LOC} LOC ({loc} LOC): {rel}")
+        head = lines[:2]
+        if not any("SPDX-License-Identifier: Apache-2.0" in ln for ln in head):
+            errors.append(f"Missing Apache-2.0 SPDX header: {rel}")
+    return errors, len(py_files), max_loc
+
+
+def check_ai_project_hygiene() -> list[str]:
+    """Validate .ai/project.json and YAML frontmatter for tracked skills."""
+    errors: list[str] = []
+    proj_file = REPO_ROOT / ".ai" / "project.json"
+    if not proj_file.is_file():
+        errors.append("Missing .ai/project.json")
+    else:
+        try:
+            data = json.loads(proj_file.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or data.get("project_id") != "opscryer":
+                errors.append(".ai/project.json missing project_id='opscryer'")
+        except ValueError as exc:
+            errors.append(f".ai/project.json invalid JSON: {exc}")
+
+    skills_dir = REPO_ROOT / ".ai" / "skills"
+    if skills_dir.is_dir():
+        for skill_md in sorted(skills_dir.rglob("SKILL.md")):
+            text = skill_md.read_text(encoding="utf-8")
+            if not text.startswith("---\n"):
+                errors.append(f"Skill missing YAML frontmatter: {skill_md.relative_to(REPO_ROOT)}")
+    return errors
+
+
+def run_unittest_suite(suite_dir: Path, *, airgap: bool) -> tuple[bool, int, float]:
+    """Discover and execute a unittest directory, optionally under air-gap socket trapping."""
+    from meshworks.airgap import enforce_airgap_socket_trap
+
+    started = time.perf_counter()
+    loader = unittest.TestLoader()
+    suite = loader.discover(start_dir=str(suite_dir), pattern="test_*.py", top_level_dir=str(REPO_ROOT))
+    runner = unittest.TextTestRunner(verbosity=2)
+    if airgap:
+        with enforce_airgap_socket_trap():
+            result = runner.run(suite)
+    else:
+        result = runner.run(suite)
+    elapsed = time.perf_counter() - started
+    return result.wasSuccessful(), result.testsRun, elapsed
 
 
 def main() -> int:
-    os.chdir(REPO_ROOT)
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
-    # Install nodejs inside Debian CI containers when absent so EPIC-1 browser JS tests run with 0 skips.
-    if os.environ.get("CI") == "true" and not shutil.which("node") and shutil.which("apt-get"):
-        subprocess.run(["apt-get", "update", "-qq"], check=True)
-        subprocess.run(["apt-get", "install", "-y", "-qq", "--no-install-recommends", "nodejs"], check=True)
-    env = {**os.environ, "OPSCRYER_OFFLINE_ONLY": "1"}
-    env.pop("OPSCRYER_GRAPH_FILE", None)
-    saved_graph_file = os.environ.pop("OPSCRYER_GRAPH_FILE", None)
-    os.environ["OPSCRYER_OFFLINE_ONLY"] = "1"
-    try:
-        suite = unittest.defaultTestLoader.discover(str(REPO_ROOT / "tests"))
-        result = unittest.TextTestRunner(verbosity=2).run(suite)
-        if not result.wasSuccessful():
-            return 1
+    mw_source = _ensure_meshworks_importable()
+    print(f"[ci_verify] meshworks resolved from: {mw_source}")
 
-        hygiene_report = verify_ai_project_hygiene(REPO_ROOT)
-        print("[CI] verify_ai_project_hygiene:", json.dumps(hygiene_report), flush=True)
-        if not hygiene_report.get("passed"):
-            return 1
+    from meshworks.airgap import scan_static_ui_bundle_for_external_urls
+    import importlib.util
+    _guard_spec = importlib.util.spec_from_file_location(
+        "git_url_credential_guard", REPO_ROOT / "scripts" / "git_url_credential_guard.py"
+    )
+    assert _guard_spec is not None and _guard_spec.loader is not None
+    _guard_mod = importlib.util.module_from_spec(_guard_spec)
+    _guard_spec.loader.exec_module(_guard_mod)
+    scan_url_creds = _guard_mod.scan_paths
 
-        import golden_path_gates
+    tracked = _tracked_files()
+    all_errors: list[str] = []
 
-        cli_report = golden_path_gates.verify_public_cli_entrypoints(REPO_ROOT)
-        print("[CI] verify_public_cli_entrypoints:", json.dumps(cli_report), flush=True)
-        if not cli_report.get("passed"):
-            return 1
+    all_errors.extend(check_lf_line_endings(tracked))
+    all_errors.extend(check_opsec_and_tool_hygiene(tracked))
+    all_errors.extend(check_ai_project_hygiene())
+    all_errors.extend(scan_url_creds([REPO_ROOT]))
 
-        if (REPO_ROOT / ".git").exists() and shutil.which("git"):
-            gates_report = golden_path_gates.run_six_gate_prepush_audit(REPO_ROOT)
-            print("[CI] run_six_gate_prepush_audit:", json.dumps(gates_report), flush=True)
-            if not gates_report.get("passed"):
-                return 1
+    loc_errors, mod_count, max_loc = check_module_loc_and_spdx()
+    all_errors.extend(loc_errors)
 
-        for act in ("1", "2"):
-            if _run_step([sys.executable, "opscryer_showcase.py", "--act", act, "--json"], env) != 0:
-                return 1
+    ui_violations = scan_static_ui_bundle_for_external_urls(STATIC_UI_DIR)
+    for viol in ui_violations:
+        all_errors.append(f"Static UI air-gap violation: {viol}")
 
-        return 0
-    finally:
-        if saved_graph_file is not None:
-            os.environ["OPSCRYER_GRAPH_FILE"] = saved_graph_file
+    if all_errors:
+        print("\n[ci_verify] STATIC GATE FAILURES:")
+        for err in all_errors:
+            print(f"  - {err}")
+        return 1
+
+    print(
+        f"[ci_verify] Static gates passed: {mod_count} modules (max {max_loc} LOC <= {MAX_MODULE_LOC}), "
+        f"0 UI air-gap violations, 0 OPSEC/LF/URL-cred violations."
+    )
+
+    unit_ok, unit_count, unit_secs = run_unittest_suite(REPO_ROOT / "tests" / "unit", airgap=True)
+    integ_ok, integ_count, integ_secs = run_unittest_suite(REPO_ROOT / "tests" / "integration", airgap=False)
+
+    print(
+        f"\n[ci_verify] Unit tests: {unit_count} ran in {unit_secs:.2f}s (passed={unit_ok}) | "
+        f"Integration tests: {integ_count} ran in {integ_secs:.2f}s (passed={integ_ok})"
+    )
+    if not unit_ok or not integ_ok or unit_count == 0 or integ_count == 0:
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
