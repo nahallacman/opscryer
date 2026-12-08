@@ -71,7 +71,7 @@ def _tracked_files() -> list[Path]:
                 if line.strip() and (REPO_ROOT / line.strip()).is_file()
             ]
     files: list[Path] = []
-    skip = {".git", "__pycache__", ".pytest_cache", "node_modules"}
+    skip = {".git", "__pycache__", ".pytest_cache", "node_modules", ".ci-wheelhouse"}
     for item in REPO_ROOT.rglob("*"):
         if any(p in skip for p in item.parts):
             continue

@@ -24,6 +24,7 @@ jobs:
       - name: Install runtime & dev dependencies
         run: |
           python -m pip install --upgrade pip
+          python -m pip install "meshworks @ https://github.com/nahallacman/meshworks/archive/522e22c0fddaf3ac689be455cb71508be49bd486.tar.gz"
           python -m pip install -r requirements.txt httpx pytest
 
       - name: Run air-gapped CI verification

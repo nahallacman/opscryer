@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Core + ASGI server runtime requirements for OpsCryer v2 container & CI builds.
 # Air-gapped builds override via: pip install --no-index --find-links=/wheelhouse ".[server]"
-meshworks @ https://github.com/nahallacman/meshworks/archive/522e22c0fddaf3ac689be455cb71508be49bd486.tar.gz
+meshworks>=2.0,<3.0
 pyyaml>=6.0
 fastapi>=0.115,<1
 uvicorn>=0.32,<1

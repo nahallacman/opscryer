@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+# Supports CI wheelhouses (.ci-wheelhouse/) and offline wheelhouses via:
+#   --build-arg PIP_FIND_LINKS=/wheels --build-arg PIP_NO_INDEX=1
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -6,13 +8,25 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     OPSCRYER_HOST=0.0.0.0 \
     OPSCRYER_PORT=8088
 
+ARG PIP_FIND_LINKS=""
+ARG PIP_NO_INDEX=""
+
 WORKDIR /app
 
 COPY pyproject.toml requirements.txt README.md LICENSE MANIFEST.in ./
+COPY .ci-wheelhouse/ /tmp/wheelhouse/
 COPY src ./src
 
-RUN pip install --no-cache-dir -r requirements.txt \
-    && pip install --no-cache-dir --no-deps . \
+RUN mkdir -p /tmp/wheelhouse \
+    && FIND_LINKS="${PIP_FIND_LINKS:-/tmp/wheelhouse}" \
+    && if [ -n "${PIP_NO_INDEX}" ]; then \
+         PIP_FIND_LINKS="${FIND_LINKS}" pip install --no-cache-dir --no-index --find-links "${FIND_LINKS}" -r requirements.txt \
+         && PIP_FIND_LINKS="${FIND_LINKS}" pip install --no-cache-dir --no-index --find-links "${FIND_LINKS}" --no-deps .; \
+       else \
+         PIP_FIND_LINKS="${FIND_LINKS}" pip install --no-cache-dir --find-links "${FIND_LINKS}" -r requirements.txt \
+         && PIP_FIND_LINKS="${FIND_LINKS}" pip install --no-cache-dir --find-links "${FIND_LINKS}" --no-deps .; \
+       fi \
+    && rm -rf /tmp/wheelhouse \
     && useradd --uid 10001 --create-home --shell /usr/sbin/nologin opscryer \
     && chown -R opscryer:opscryer /app
 

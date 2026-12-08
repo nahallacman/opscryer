@@ -22,7 +22,7 @@ _TEXT_EXTENSIONS = frozenset(
         ".yaml", ".yml", ".toml", ".md", ".txt", ".sh", ".ps1", ".ini", ".cfg",
     }
 )
-_SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", "node_modules", ".venv", "venv", "dist", "build"})
+_SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", "node_modules", ".venv", "venv", "dist", "build", ".ci-wheelhouse"})
 
 
 def scan_paths(paths: list[Path]) -> list[str]:
