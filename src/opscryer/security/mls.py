@@ -61,10 +61,10 @@ def _merge_strictest_visibility(current: str | None, candidate_raw: Any) -> tupl
 
 
 def extract_node_mls(source: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Extract normalized MLS metadata across mls/mls_label/classification/top-level; fail closed if malformed."""
+    """Extract normalized MLS metadata across mls/mls_label/classification/security_label/top-level; fail closed if malformed."""
     if not isinstance(source, Mapping):
         return None
-    carrier_keys = ("mls", "mls_label", "classification")
+    carrier_keys = ("mls", "mls_label", "classification", "security_label")
     has_container = any(k in source and source.get(k) is not None for k in carrier_keys)
     has_top_level = any(
         k in source and source.get(k) is not None
@@ -291,6 +291,36 @@ def filter_spatial_catalog_by_clearance(
     filtered["edges"] = surviving_edges
     filtered["node_count"] = len(kept_nodes)
     filtered["edge_count"] = len(surviving_edges)
+    # Recursively MLS-filter nested multi-source catalog entries so classified nodes cannot survive in sources[].
+    if isinstance(filtered.get("sources"), list):
+        filtered_sources: list[dict[str, Any]] = []
+        for src_entry in filtered["sources"]:
+            if not isinstance(src_entry, dict):
+                continue
+            if not is_mls_meta_dominated(extract_node_mls(src_entry), v_rank, comp_set):
+                continue
+            if isinstance(src_entry.get("nodes"), list):
+                filtered_sources.append(
+                    filter_spatial_catalog_by_clearance(
+                        src_entry,
+                        viewer_rank=v_rank,
+                        viewer_compartments=sorted(comp_set),
+                        system_high=False,
+                    )
+                )
+            else:
+                filtered_sources.append(src_entry)
+        filtered["sources"] = filtered_sources
+        if "source_count" in filtered:
+            filtered["source_count"] = len(filtered_sources)
+        if "total_nodes" in filtered:
+            filtered["total_nodes"] = sum(
+                len(s.get("nodes", [])) for s in filtered_sources if isinstance(s.get("nodes"), list)
+            )
+        if "total_edges" in filtered:
+            filtered["total_edges"] = sum(
+                len(s.get("edges", [])) for s in filtered_sources if isinstance(s.get("edges"), list)
+            )
     # Omit stripped_opaque_count for non-System-High viewers so OPAQUE nodes produce zero existence oracle.
     filtered["security_posture"] = {
         "system_high": False,
@@ -372,7 +402,7 @@ def filter_gateway_json_payload_by_mls(
     def _entry_permitted(item: Any) -> bool:
         if not isinstance(item, dict):
             return True
-        if not is_mls_meta_dominated(extract_node_mls(item), viewer_rank, comp_set):
+        if not _object_tree_permitted_by_mls(item, viewer_rank, comp_set):
             return False
         if allowed_node_ids is not None:
             raw_id = item.get("id") or item.get("node_id")
@@ -380,7 +410,19 @@ def filter_gateway_json_payload_by_mls(
                 return False
         return True
 
-    for list_key in ("matches", "results", "bm25_hits", "sources", "items", "scopes"):
+    stripped_node_ids: set[str] = set()
+    for list_key in (
+        "matches",
+        "matched_nodes",
+        "results",
+        "bm25_hits",
+        "sources",
+        "items",
+        "scopes",
+        "added_nodes",
+        "updated_nodes",
+        "events",
+    ):
         if list_key not in out:
             continue
         raw_val = out.get(list_key)
@@ -388,10 +430,28 @@ def filter_gateway_json_payload_by_mls(
             out[list_key] = []
             stripped_any = True
             continue
-        kept = [item for item in raw_val if _entry_permitted(item)]
-        if len(kept) != len(raw_val):
-            stripped_any = True
+        kept: list[Any] = []
+        for item in raw_val:
+            if _entry_permitted(item):
+                kept.append(item)
+            else:
+                stripped_any = True
+                if isinstance(item, dict):
+                    raw_id = item.get("id") or item.get("node_id")
+                    if not raw_id and isinstance(item.get("data"), dict):
+                        raw_id = item["data"].get("node_id") or (
+                            item["data"].get("node", {}).get("id")
+                            if isinstance(item["data"].get("node"), dict)
+                            else None
+                        )
+                    if raw_id:
+                        stripped_node_ids.add(str(raw_id))
         out[list_key] = kept
+
+    if stripped_node_ids and isinstance(out.get("removed_nodes"), list):
+        out["removed_nodes"] = [nid for nid in out["removed_nodes"] if str(nid) not in stripped_node_ids]
+    if "events" in out and isinstance(out.get("events"), list) and "event_count" in out:
+        out["event_count"] = len(out["events"])
 
     if allowed_node_ids is not None and isinstance(out.get("cited_node_ids"), list):
         kept_cited = [cid for cid in out["cited_node_ids"] if str(cid) in allowed_node_ids]

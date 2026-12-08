@@ -13,6 +13,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Mapping
 
+from meshworks.security import validate_endpoint_url
+
 from opscryer.adapters.http_client import urlopen_with_retry
 from opscryer.security.guardrails import has_rfc3986_url_credentials
 from opscryer.security.mls import filter_gateway_json_payload_by_mls
@@ -25,7 +27,7 @@ _TOKEN_CACHE: dict[str, Any] = {"path": "", "mtime": 0.0, "token": ""}
 
 
 def validate_upstream_url(url: str) -> str:
-    """Validate that an upstream Brain URL is safe against SSRF, IMDS, and embedded credentials."""
+    """Validate that an upstream Brain URL is safe against SSRF, IMDS, octal/decimal IPs, and embedded credentials."""
     cleaned = str(url or "").strip()
     if not cleaned:
         raise ValueError("Upstream Brain URL is empty")
@@ -34,15 +36,15 @@ def validate_upstream_url(url: str) -> str:
     parsed = urllib.parse.urlparse(cleaned)
     if parsed.scheme not in ("http", "https"):
         raise ValueError(f"Unsupported upstream scheme: {parsed.scheme!r}")
-    host = (parsed.hostname or "").strip().lower()
-    if not host:
-        raise ValueError("Upstream Brain URL missing hostname")
+    # Delegate canonical RFC-1123 host, octal/decimal IPv4, IPv4-mapped IPv6, and AWS IPv6 IMDS checks to meshworks.
+    validate_endpoint_url(cleaned)
+    host = (parsed.hostname or "").strip().lower().strip("[]").rstrip(".")
     if host in _BLOCKED_METADATA_HOSTS:
         raise ValueError(f"Upstream Brain host '{host}' is blocked by metadata SSRF policy")
     try:
-        ip = ipaddress.ip_address(host.strip("[]"))
-        # Block link-local (IMDS 169.254/16, fe80::/10) and unspecified addresses.
-        if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        ip = ipaddress.ip_address(host)
+        unwrapped = getattr(ip, "ipv4_mapped", None) or ip
+        if str(unwrapped) in _BLOCKED_METADATA_HOSTS or unwrapped.is_link_local or unwrapped.is_unspecified or unwrapped.is_multicast:
             raise ValueError(f"Upstream Brain IP '{host}' is blocked by network policy")
     except ValueError as exc:
         if "blocked by network policy" in str(exc):

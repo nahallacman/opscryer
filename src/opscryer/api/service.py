@@ -108,6 +108,44 @@ class SSECapacityExceededError(RuntimeError):
     """Raised when concurrent SSE streams exceed MAX_CONCURRENT_SSE_STREAMS."""
 
 
+class _ManagedSSEStream:
+    """Iterator wrapper guaranteeing SSE slot release on close/exhaustion even before first next()."""
+
+    def __init__(self, inner: Iterator[str], release_fn: Any) -> None:
+        self._inner = inner
+        self._release_fn = release_fn
+        self._released = False
+
+    def _release_once(self) -> None:
+        if not self._released:
+            self._released = True
+            self._release_fn()
+
+    def __iter__(self) -> _ManagedSSEStream:
+        return self
+
+    def __next__(self) -> bytes:
+        try:
+            return next(self._inner).encode("utf-8")
+        except StopIteration:
+            self._release_once()
+            raise
+        except Exception:
+            self._release_once()
+            raise
+
+    def close(self) -> None:
+        try:
+            close_fn = getattr(self._inner, "close", None)
+            if callable(close_fn):
+                close_fn()
+        finally:
+            self._release_once()
+
+    def __del__(self) -> None:
+        self._release_once()
+
+
 class OpsCryerService:
     """Hexagonal application service serving all OpsCryer v2 operational and graph workflows."""
 
@@ -328,7 +366,7 @@ class OpsCryerService:
         env = self._env()
         if get_brain_api_url(environ=env):
             return proxy_brain_json_request(
-                "/api/v1/graph/refresh",
+                "/api/v1/graph/sources/refresh",
                 method="POST",
                 payload=payload or {},
                 incoming_headers=headers,
@@ -349,7 +387,7 @@ class OpsCryerService:
         sanitized = sanitize_telemetry(dict(payload))
         if get_brain_api_url(environ=env):
             return proxy_brain_json_request(
-                "/api/v1/events/dynamic",
+                "/api/v1/graph/dynamic-event",
                 method="POST",
                 payload=sanitized,
                 incoming_headers=headers,
@@ -517,21 +555,13 @@ class OpsCryerService:
         if not _DEFAULT_SSE_SLOTS.acquire():
             raise SSECapacityExceededError("Maximum concurrent SSE streams reached")
         viewer_rank, viewer_comps = resolve_gateway_mls_clearance(self._env())
-
-        def _guarded_stream() -> Iterator[bytes]:
-            try:
-                gen = stream_events_generator(
-                    since_seq=last_event_id if last_event_id > 0 else None,
-                    max_events=max_events,
-                    timeout=timeout,
-                    event_filter=lambda chunk: is_sse_chunk_permitted_by_mls(chunk, viewer_rank, viewer_comps),
-                )
-                for chunk in gen:
-                    yield chunk.encode("utf-8")
-            finally:
-                _DEFAULT_SSE_SLOTS.release()
-
-        return _guarded_stream()
+        gen = stream_events_generator(
+            since_seq=last_event_id if last_event_id > 0 else None,
+            max_events=max_events,
+            timeout=timeout,
+            event_filter=lambda chunk: is_sse_chunk_permitted_by_mls(chunk, viewer_rank, viewer_comps),
+        )
+        return _ManagedSSEStream(gen, _DEFAULT_SSE_SLOTS.release)
 
 
 __all__ = [

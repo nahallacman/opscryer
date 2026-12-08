@@ -106,6 +106,9 @@ def create_app(
                 for k, v in build_security_headers(is_html=False, environ=active_env).items():
                     resp.headers.setdefault(k, v)
                 return resp
+            body_bytes = await request.body()
+            if len(body_bytes) > MAX_REQUEST_BODY_BYTES:
+                return JSONResponse({"error": "payload_too_large"}, status_code=413)
 
         try:
             response = await call_next(request)
