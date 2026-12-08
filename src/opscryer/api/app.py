@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """FastAPI application factory and uvicorn entrypoint for OpsCryer v2."""
 
-from __future__ import annotations
-
+# Keep runtime type evaluation enabled so FastAPI resolves local Pydantic/Request annotations inside create_app().
 import argparse
 import os
 import time

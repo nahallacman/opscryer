@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -56,14 +57,19 @@ def _ensure_meshworks_importable() -> str:
 
 
 def _tracked_files() -> list[Path]:
-    proc = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "ls-files"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode == 0 and proc.stdout.strip():
-        return [REPO_ROOT / line.strip() for line in proc.stdout.splitlines() if line.strip() and (REPO_ROOT / line.strip()).is_file()]
+    if shutil.which("git") is not None:
+        proc = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "ls-files"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return [
+                REPO_ROOT / line.strip()
+                for line in proc.stdout.splitlines()
+                if line.strip() and (REPO_ROOT / line.strip()).is_file()
+            ]
     files: list[Path] = []
     skip = {".git", "__pycache__", ".pytest_cache", "node_modules"}
     for item in REPO_ROOT.rglob("*"):
