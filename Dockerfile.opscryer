@@ -8,10 +8,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY pyproject.toml README.md LICENSE MANIFEST.in ./
+COPY pyproject.toml requirements.txt README.md LICENSE MANIFEST.in ./
 COPY src ./src
 
-RUN pip install --no-cache-dir ".[server]" \
+RUN pip install --no-cache-dir -r requirements.txt \
+    && pip install --no-cache-dir --no-deps . \
     && useradd --uid 10001 --create-home --shell /usr/sbin/nologin opscryer \
     && chown -R opscryer:opscryer /app
 
