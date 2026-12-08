@@ -1,20 +1,16 @@
 ---
 name: opscryer_ui_and_layout_development
-description: "Conventions for editing OpsCryer browser HTML/JS, regenerating index.html with LF endings, running node --check, and preserving route and layout contracts."
+description: "Conventions for editing OpsCryer v2 zero-build native ESM static UI, PluggableUIHost, Backstage CSP frame-ancestors, and air-gap UI compliance."
 ---
-# OpsCryer UI, Proxy & Layout Development
+# OpsCryer v2 Zero-Build ESM UI & Pluggable Host Development
 
-## 1. Inline `<script>` Compaction Safety (`opscryer_browser.py`)
-- `render_standalone_browser_html()` compacts inline `<script>` lines onto a single line separated by spaces.
-- Never place `//` single-line comments inside embedded JS; always use `/* ... */` block comments.
-- Prefer DOM APIs (`document.createElement`, `textContent`, `replaceChildren`) over `innerHTML` when rendering backend strings or links.
-- Validate external `login_url` or link targets strictly for `http:`, `https:`, or single-slash relative paths without embedded credentials.
+## 1. Zero-Build Native ESM & Strict CSP Rules
+- All default UI assets live under `src/opscryer/static/` (`index.html`, `styles/*.css`, `js/*.js`).
+- Never add inline `<script>` tags, inline `on*=` event attributes, or inline `style=` attributes in `index.html`.
+- Prefer standard DOM APIs (`document.createElement`, `textContent`, `replaceChildren`, `addEventListener`) over `innerHTML` for untrusted backend data.
+- Never reference external URLs, remote fonts, or CDNs anywhere in `src/opscryer/static/`; `meshworks.airgap.scan_static_ui_bundle_for_external_urls()` enforces 0 violations in CI.
 
-## 2. Regenerating `index.html` & Verification
-- After changing embedded HTML/CSS/JS in `opscryer_browser.py`, regenerate `index.html` with `encoding="utf-8", newline="\n"` via `render_standalone_browser_html()`.
-- Always extract `<script>` blocks and run `node --check` before committing (`test_generated_index_html_has_delegated_signin_ui_and_valid_js` enforces this in CI).
-- Preserve all routes declared in `route_registry.py` and keep `OPSCRYER_TRUTH_MODE=1` free of synthetic fallbacks unless explicit `?demo=1` preview is requested.
-
-## 3. Minimal Loadout & User-Delegated Auth
-- Keep optional plugins/drawers (Ask Brain drawer, experimental addons) disabled or collapsed by default (`focused` preset in `workspace_layout.py`).
-- Forward `X-Brain-Delegated-Tokens` only via `_extract_brain_delegated_headers()` (`<=4096` bytes, no CR/LF/NUL) and store browser tokens solely in tab-scoped `sessionStorage`.
+## 2. Pluggable Partner UI (`OPSCRYER_UI_DIR`) & Backstage CSP
+- `PluggableUIHost` (`src/opscryer/ui_host.py`) resolves `OPSCRYER_UI_DIR` with strict path containment (`is_relative_to`) and symlink refusal on every path segment.
+- `security/headers.py` emits `frame-ancestors 'none'` and `X-Frame-Options: DENY` by default.
+- When `OPSCRYER_ALLOWED_FRAME_ANCESTORS` (or legacy `OPSCRYER_FRAME_ANCESTORS`) contains explicit validated origins (never `*`), `X-Frame-Options: DENY` is omitted so Backstage 2.0 iframe hosting works cleanly, and `/api/v1/ui/bootstrap` exports `allowed_host_origins` to `static/js/host_bridge.js`.

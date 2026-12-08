@@ -15,7 +15,7 @@ include:
       dev_kustomize_dir: "apps/opscryer/overlays/dev"
       prod_kustomize_dir: "apps/opscryer/overlays/prod"
       dev_smoke_url: "http://opscryer.opscryer-dev.svc.cluster.local:8088"
-      smoke_paths: "/healthz,/readyz,/api/v1/workspace/config,/api/v1/datasets/dogfood"
+      smoke_paths: "/healthz,/readyz,/api/v1/ui/bootstrap,/api/v1/workspace/config,/api/v1/datasets/tree"
   - component: gitlab.home.arpa/devops/components/gitlab-ci-components/validate-skills-hygiene@main
     inputs:
       stage: test

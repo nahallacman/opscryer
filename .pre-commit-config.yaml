@@ -21,10 +21,10 @@ repos:
         types: [text]
         stages: [pre-commit, pre-push]
 
-      - id: opscryer-golden-path-gates
-        name: OpsCryer Six-Gate OPSEC & SPDX Pre-Push Audit
-        description: Verifies LF endings, OPSEC redaction, Apache-2.0 SPDX headers, graph contract, and commit hygiene.
-        entry: python3 golden_path_gates.py
+      - id: opscryer-v2-ci-verify
+        name: OpsCryer v2 Air-Gapped CI Verification
+        description: Verifies LF endings, OPSEC redaction, Apache-2.0 SPDX headers, <=600-LOC caps, air-gap UI, and tests.
+        entry: python3 scripts/ci_verify.py
         language: system
         pass_filenames: false
         stages: [pre-push]

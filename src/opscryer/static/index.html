@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpsCryer v2 — Spatial Operations Cockpit</title>
+  <link rel="stylesheet" href="/static/styles/tokens.css">
+  <link rel="stylesheet" href="/static/styles/layout.css">
+  <link rel="stylesheet" href="/static/styles/hud.css">
+  <link rel="stylesheet" href="/static/styles/spatial.css">
+</head>
+<body>
+  <div id="app-shell" class="app-shell">
+    <header class="top-bar" role="banner">
+      <div class="brand-cluster">
+        <span class="brand-glyph" aria-hidden="true">◈</span>
+        <span class="brand-title">OpsCryer</span>
+        <span class="brand-badge" id="ui-version-badge">v2.0</span>
+      </div>
+
+      <div id="currencies-bar" class="currencies-bar" aria-label="Operational currencies"></div>
+
+      <div class="top-controls">
+        <label class="ctrl-label" for="adapter-select">Adapter</label>
+        <select id="adapter-select" class="ctrl-select" aria-label="Environment adapter">
+          <option value="mock_dev">Standalone Demo</option>
+          <option value="kubernetes_production">Kubernetes Harvester</option>
+          <option value="prometheus_loki">Prometheus &amp; Loki</option>
+        </select>
+
+        <label class="ctrl-label" for="view-mode-select">View</label>
+        <select id="view-mode-select" class="ctrl-select" aria-label="Primary viewport mode">
+          <option value="world_map_2d">2D World Map</option>
+          <option value="world_map_3d">2.5D/3D World Map</option>
+          <option value="layer_boxes">Layer Boxes</option>
+          <option value="local_links">3-Column Links</option>
+        </select>
+
+        <button type="button" id="btn-node-studio" class="btn-secondary">Node Studio</button>
+        <button type="button" id="btn-workspace-layout" class="btn-secondary">Layout</button>
+        <button type="button" id="btn-theme-toggle" class="btn-secondary" aria-label="Toggle theme">Theme</button>
+        <button type="button" id="btn-refresh" class="btn-primary">Refresh</button>
+      </div>
+    </header>
+
+    <section id="status-banners" class="status-banners" aria-live="polite">
+      <span id="banner-truth" class="banner-pill banner-info">Truth: Standalone Air-Gapped Catalog</span>
+      <span id="banner-auth" class="banner-pill banner-neutral">Auth: Local Session</span>
+      <span id="banner-sse" class="banner-pill banner-neutral">Stream: Idle</span>
+      <span id="banner-sources" class="banner-pill banner-neutral">Sources: 0</span>
+    </section>
+
+    <section class="ribbon-bar" aria-label="Architecture levels and tactical status">
+      <div id="levels-ribbon" class="levels-ribbon"></div>
+      <div id="tactical-strip" class="tactical-strip"></div>
+      <form id="fast-finder-form" class="fast-finder" role="search">
+        <input id="fast-finder-input" class="finder-input" type="search" placeholder="Fast Ops Finder (BM25 graph search)..." autocomplete="off">
+        <button type="submit" class="btn-primary">Find</button>
+      </form>
+    </section>
+
+    <main class="workspace-grid" role="main">
+      <aside id="panel-dataset-tree" class="sidebar-panel" aria-label="Dataset tree">
+        <div class="panel-header">
+          <h2>Dataset Tree</h2>
+          <div class="panel-actions">
+            <button type="button" id="btn-tree-all" class="btn-xs">All</button>
+            <button type="button" id="btn-tree-none" class="btn-xs">None</button>
+          </div>
+        </div>
+        <div id="dataset-tree-stats" class="panel-meta">0 / 0 visible</div>
+        <div id="dataset-tree-container" class="tree-scroll"></div>
+      </aside>
+
+      <section id="panel-viewport" class="viewport-panel" aria-label="Spatial viewport">
+        <div class="viewport-toolbar">
+          <div id="viewport-mode-controls" class="mode-controls">
+            <label class="ctrl-label" for="spatial-layout-mode">Layout</label>
+            <select id="spatial-layout-mode" class="ctrl-select"></select>
+            <button type="button" id="btn-zoom-in" class="btn-xs">+</button>
+            <button type="button" id="btn-zoom-out" class="btn-xs">-</button>
+            <button type="button" id="btn-zoom-reset" class="btn-xs">Fit</button>
+          </div>
+          <div id="finder-results-bar" class="finder-results-bar"></div>
+        </div>
+
+        <div id="view-world-map" class="view-pane">
+          <canvas id="world-map-canvas" class="world-canvas" width="1080" height="560" aria-label="Spatial World Map Canvas"></canvas>
+        </div>
+
+        <div id="view-layer-boxes" class="view-pane is-hidden">
+          <div id="layer-boxes-grid" class="layer-boxes-grid"></div>
+        </div>
+
+        <div id="view-local-links" class="view-pane is-hidden">
+          <div id="local-links-columns" class="local-links-columns">
+            <div class="link-column">
+              <h3>Inbound Dependencies</h3>
+              <ul id="links-inbound" class="link-list"></ul>
+            </div>
+            <div class="link-column link-column-focus">
+              <h3>Focused Node</h3>
+              <div id="links-focus" class="focus-card"></div>
+            </div>
+            <div class="link-column">
+              <h3>Outbound &amp; Drilldown</h3>
+              <ul id="links-outbound" class="link-list"></ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <aside id="panel-tactical-drawer" class="drawer-panel" aria-label="Tactical inspector">
+        <div class="panel-header">
+          <h2>Tactical Inspector</h2>
+          <span id="selected-node-badge" class="badge-pill">None</span>
+        </div>
+        <div id="tactical-details" class="drawer-section">
+          <p class="muted-text">Select a node on the map, layer boxes, or dataset tree.</p>
+        </div>
+
+        <div class="drawer-section">
+          <h3>Shortest Path</h3>
+          <form id="path-finder-form" class="inline-form">
+            <input id="path-source-input" class="ctrl-input" type="text" placeholder="Source node ID">
+            <input id="path-target-input" class="ctrl-input" type="text" placeholder="Target node ID">
+            <button type="submit" class="btn-secondary">Trace</button>
+          </form>
+          <div id="path-finder-output" class="code-output"></div>
+        </div>
+
+        <div class="drawer-section">
+          <h3>Airlocked Ops Advisor</h3>
+          <form id="advisor-form" class="inline-form">
+            <input id="advisor-input" class="ctrl-input" type="text" placeholder="Ask about deployments or blast radius...">
+            <button type="submit" class="btn-secondary">Ask</button>
+          </form>
+          <div id="advisor-output" class="code-output"></div>
+        </div>
+      </aside>
+    </main>
+
+    <footer id="panel-rts-console" class="rts-console" role="contentinfo">
+      <div class="console-minimap">
+        <div class="console-title">Minimap</div>
+        <canvas id="minimap-canvas" class="minimap-canvas" width="210" height="104" aria-label="Spatial minimap"></canvas>
+      </div>
+
+      <div class="console-vitals">
+        <div class="console-title">Unit Vitals &amp; Telemetry</div>
+        <div id="console-vitals-body" class="vitals-body">Select a unit to inspect telemetry.</div>
+      </div>
+
+      <div class="console-commands">
+        <div class="console-title">3x3 Command Card</div>
+        <div id="command-card-grid" class="command-card-grid"></div>
+      </div>
+    </footer>
+  </div>
+
+  <dialog id="dialog-node-studio" class="modal-dialog" aria-labelledby="node-studio-title">
+    <form id="node-studio-form" class="modal-body" method="dialog">
+      <div class="modal-header">
+        <h2 id="node-studio-title">Node Studio — Unit Archetypes</h2>
+        <button type="button" id="btn-close-node-studio" class="btn-xs">Close</button>
+      </div>
+      <div class="form-grid">
+        <label>Type ID <input id="studio-type-id" class="ctrl-input" type="text" placeholder="custom_edge_gw" required></label>
+        <label>Display Name <input id="studio-display-name" class="ctrl-input" type="text" placeholder="Edge Gateway" required></label>
+        <label>Primary Color <input id="studio-primary-color" class="ctrl-input" type="color" value="#38bdf8"></label>
+        <label>Accent Color <input id="studio-accent-color" class="ctrl-input" type="color" value="#f59e0b"></label>
+      </div>
+      <label class="block-label">Safe Geometric SVG (optional)
+        <textarea id="studio-custom-svg" class="ctrl-textarea" rows="4" placeholder='<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="#38BDF8"/></svg>'></textarea>
+      </label>
+      <div id="studio-status" class="panel-meta"></div>
+      <div class="modal-footer">
+        <button type="submit" class="btn-primary">Save Unit Type</button>
+      </div>
+      <div id="studio-types-list" class="studio-types-list"></div>
+    </form>
+  </dialog>
+
+  <dialog id="dialog-workspace-layout" class="modal-dialog" aria-labelledby="layout-dialog-title">
+    <div class="modal-body">
+      <div class="modal-header">
+        <h2 id="layout-dialog-title">Workspace Layout Loadout</h2>
+        <button type="button" id="btn-close-layout" class="btn-xs">Close</button>
+      </div>
+      <div class="form-row">
+        <label class="ctrl-label" for="layout-preset-select">Preset</label>
+        <select id="layout-preset-select" class="ctrl-select"></select>
+      </div>
+      <div id="layout-panels-toggles" class="panels-toggles"></div>
+      <div class="modal-footer">
+        <button type="button" id="btn-reset-layout" class="btn-secondary">Reset Defaults</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="/static/js/main.js"></script>
+</body>
+</html>

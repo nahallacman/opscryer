@@ -1,45 +1,25 @@
 # SPDX-License-Identifier: Apache-2.0
-# OpsCryer browser container — standalone spatial topology frontend on :8088
-ARG BASE_IMAGE=python:3.11-slim
+FROM python:3.12-slim
 
-FROM ${BASE_IMAGE} AS stage
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    OPSCRYER_HOST=0.0.0.0 \
+    OPSCRYER_PORT=8088
 
-WORKDIR /stage
+WORKDIR /app
 
-# Copy runtime Python modules and prune non-runtime test/demo/showcase scripts so prod layers stay minimal.
-# Note: scale_benchmark.py, chat_walkthrough.py, gameday_simulator.py, jev_calibration_eval.py,
-# gpu_and_household_triage.py, and game_observability_loop.py are retained because opscryer_browser.py
-# and runtime portal modules import them on demand.
-COPY *.py ./
-RUN rm -f \
-    test_*.py \
-    test_runner_fast.py \
-    demo_rehearsal.py \
-    epic_showcase_verifier.py \
-    import_work_suite.py \
-    live_e2e_runner.py \
-    opscryer_showcase.py
+COPY pyproject.toml README.md LICENSE MANIFEST.in ./
+COPY src ./src
 
-FROM ${BASE_IMAGE}
+RUN pip install --no-cache-dir ".[server]" \
+    && useradd --uid 10001 --create-home --shell /usr/sbin/nologin opscryer \
+    && chown -R opscryer:opscryer /app
 
-WORKDIR /opscryer
-
-# Copy pruned stdlib-only runtime modules and required data assets
-COPY --from=stage /stage/ ./
-COPY bridge ./bridge
-COPY opscryer ./opscryer
-COPY index.html config.public.example.yaml sample-graph-data.json live-cluster-sanitized.json settled_production_systems.yaml ./
-
-# External Knowledge Graph mounts live under /data (never overwrite sample-graph-data.json).
-# Example:
-#   docker run -p 8088:8088 -v /host/path/knowledge-graph.json:/data/knowledge-graph.json:ro \
-#     -e OPSCRYER_GRAPH_FILE=/data/knowledge-graph.json opscryer:latest
-RUN mkdir -p /data && useradd --create-home --uid 10001 --shell /usr/sbin/nologin opscryer && chown -R 10001:10001 /opscryer /data
-
-# No external dependencies — opscryer_browser.py uses only Python stdlib
-USER 10001
-
+USER 10001:10001
 EXPOSE 8088
 
-# Serve the OpsCryer browser on all interfaces so Backstage can reach it
-CMD ["python3", "opscryer_browser.py", "--serve", "--host", "0.0.0.0", "--port", "8088"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD ["python", "-m", "opscryer.cli", "doctor"]
+
+ENTRYPOINT ["opscryer-server"]
+CMD ["--host", "0.0.0.0", "--port", "8088"]
