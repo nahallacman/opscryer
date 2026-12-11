@@ -1,6 +1,0 @@
-description = "Inspect OpsCryer v2 runtime health, adapter profile, and registered HTTP routes"
-prompt = """
-Review the OpsCryer v2 diagnostics and route map below before editing code or spending extra tokens:
-
-!{opscryer doctor}
-"""

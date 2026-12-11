@@ -1,7 +1,0 @@
-description = "Search the OpsCryer v2 Spatial Knowledge Graph deterministically"
-prompt = """
-Search the OpsCryer v2 spatial catalog deterministically for the following target or symptom:
-Query: {{args}}
-
-Run: `opscryer search {{args}}`
-"""

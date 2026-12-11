@@ -1,7 +1,0 @@
-description = "Run the full OpsCryer v2 air-gapped verification gate before proposing changes"
-prompt = """
-Verify the requested change against OpsCryer v2 architectural, air-gap, and OPSEC gates:
-Target: {{args}}
-
-Run: `python scripts/ci_verify.py`
-"""

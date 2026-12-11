@@ -41,9 +41,6 @@ def _ensure_meshworks_importable() -> str:
     candidates.extend(
         [
             REPO_ROOT.parent / "meshworks" / "src",
-            REPO_ROOT.parent.parent / "meshworks" / "p2-v2-clean-break" / "src",
-            Path("C:/dev/.worktrees/meshworks/p2-v2-clean-break/src"),
-            Path("C:/dev/meshworks/src"),
         ]
     )
     for cand in candidates:
@@ -144,7 +141,9 @@ def check_module_loc_and_spdx() -> tuple[list[str], int, int]:
 
 
 def check_ai_project_hygiene() -> list[str]:
-    """Validate .ai/project.json and YAML frontmatter for tracked skills."""
+    """Validate .ai/project.json and YAML frontmatter when a repo-local .ai/ directory is present."""
+    if not (REPO_ROOT / ".ai").is_dir():
+        return []
     errors: list[str] = []
     proj_file = REPO_ROOT / ".ai" / "project.json"
     if not proj_file.is_file():

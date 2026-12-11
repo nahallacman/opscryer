@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Supports CI wheelhouses (.ci-wheelhouse/) and offline wheelhouses via:
+# Supports optional offline wheelhouses via:
 #   --build-arg PIP_FIND_LINKS=/wheels --build-arg PIP_NO_INDEX=1
 FROM python:3.12-slim
 
@@ -16,7 +16,8 @@ ENV OPSCRYER_GIT_SHA="${GIT_SHA}"
 WORKDIR /app
 
 COPY pyproject.toml requirements.txt README.md LICENSE MANIFEST.in ./
-COPY .ci-wheelhouse/ /tmp/wheelhouse/
+# Copy optional prebuilt wheels when present without failing on clean public builds.
+COPY pyproject.toml .ci-wheelhouse* /tmp/wheelhouse/
 COPY src ./src
 
 RUN umask 022 \

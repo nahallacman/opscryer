@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0-separable-spatial-graph-contract",
-  "piece_role": "PIECE_A_FRONTEND_SPATIAL_BROWSER_DEMO_DATASET",
+  "piece_role": "STANDALONE_SPATIAL_BROWSER_DEMO_DATASET",
   "backend_coupled": false,
   "node_count": 13,
   "edge_count": 13,
@@ -120,7 +120,7 @@
         "compute_routing": {
           "routing_mode": "LOCAL_HARDWARE_GPU",
           "routing_badge": "LOCAL DEMO GPU (0 Cloud Tokens)",
-          "active_model": "nemotron-mini:4b"
+          "active_model": "local-llm:4b"
         },
         "dispatched_prompt": "[DEMO CARD] Verify SpatialGraphContract v1 adapter decoupling.",
         "behavioral_health": {
