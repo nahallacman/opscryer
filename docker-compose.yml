@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+services:
+  opscryer:
+    build:
+      context: .
+      dockerfile: Dockerfile.opscryer
+    ports:
+      - "127.0.0.1:8088:8088"
+    environment:
+      OPSCRYER_PORT: "8088"
+      OPSCRYER_ADAPTER_PROFILE: "mock_dev"
+      OPSCRYER_ALLOWED_FRAME_ANCESTORS: ""
+      OPSCRYER_UI_DIR: ""
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped

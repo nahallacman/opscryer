@@ -1,0 +1,23 @@
+# OpsCryer v2 — Public Release Default Configuration
+# SPDX-License-Identifier: Apache-2.0
+organization_name: "Acme Cloud Engineering"
+domain_suffix: "example.org"
+default_mode: "STANDALONE_MOCK"
+adapter_profile: "mock_dev"
+read_only_public_mode: true
+log_level: "INFO"
+
+server:
+  host: "127.0.0.1"
+  port: 8088
+  read_only: true
+
+network:
+  timeout_seconds: 5.0
+  max_retries: 2
+  backoff_factor: 0.15
+
+# Optional pluggable UI directory (leave empty for packaged zero-build ESM UI)
+ui_dir: ""
+# Space-separated explicit origins permitted to embed OpsCryer (e.g. Backstage)
+allowed_frame_ancestors: ""

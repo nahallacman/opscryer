@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+include LICENSE README.md ARCHITECTURE.md config.public.example.yaml
+recursive-include src/opscryer/static *
+recursive-include src/opscryer/data *.json
+prune tests
+prune scripts
+prune .ai
