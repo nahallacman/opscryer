@@ -103,7 +103,7 @@ def check_opsec_and_tool_hygiene(files: list[Path]) -> list[str]:
     errors: list[str] = []
     forbidden_names = {"curated-graph.json", "knowledge-graph.json", ".env"}
     homelab_domain = "home" + ".arpa"
-    duckdns = "roundhost" + ".duckdns.org"
+    duckdns = ".duckdns.org"
     token_re = re.compile(r"\b(?:ghp|gho)_[A-Za-z0-9]{16,}|\bglpat-[A-Za-z0-9_-]{16,}")
     self_rel = Path("scripts/ci_verify.py")
 
