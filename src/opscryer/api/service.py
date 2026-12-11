@@ -224,12 +224,16 @@ class OpsCryerService:
     # --- Health, metrics, UI bootstrap, contract ---
 
     def healthz(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "status": "ok",
             "service": "opscryer",
             "version": "2.0.0",
             "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
+        git_sha = str(self._env().get("OPSCRYER_GIT_SHA") or self._env().get("GIT_SHA") or "").strip()
+        if git_sha:
+            payload["git_sha"] = git_sha
+        return payload
 
     def readyz(self) -> dict[str, Any]:
         _, ui_mode = self.ui_host.resolve_root(environ=self._env())

@@ -166,6 +166,16 @@ class TestAdaptersAndService(unittest.TestCase):
         self.assertEqual(len(routes["POST"]), len(CORE_POST_ROUTES))
 
         self.assertEqual(svc.healthz()["status"], "ok")
+        self.assertNotIn("git_sha", svc.healthz())
+        svc_sha = OpsCryerService(environ={"OPSCRYER_GIT_SHA": "cb7d16ade735920b5e859fa03f31ab72f0fd86e6"})
+        self.assertEqual(svc_sha.healthz()["git_sha"], "cb7d16ade735920b5e859fa03f31ab72f0fd86e6")
+        dockerfile_txt = (Path(__file__).resolve().parents[2] / "Dockerfile.opscryer").read_text(encoding="utf-8")
+        self.assertIn("ARG GIT_SHA", dockerfile_txt)
+        self.assertIn("OPSCRYER_GIT_SHA", dockerfile_txt)
+        self.assertIn("umask 022", dockerfile_txt)
+        self.assertIn("chmod -R a+rX", dockerfile_txt)
+        user_pos = dockerfile_txt.index("USER 10001:10001")
+        self.assertIn("import meshworks, opscryer, opscryer.api.app", dockerfile_txt[user_pos:])
         self.assertTrue(svc.readyz()["ready"])
         self.assertIn("opscryer_up", svc.metrics_text())
         self.assertTrue(svc.contract_info()["valid"])
@@ -197,13 +207,12 @@ class TestAdaptersAndService(unittest.TestCase):
         self.assertTrue(callable(api_app_mod.create_app))
         self.assertTrue(callable(api_app_mod.main))
 
-        if importlib.util.find_spec("fastapi") is None or importlib.util.find_spec("httpx") is None:
+        if importlib.util.find_spec("fastapi") is None:
             with self.assertRaises(ImportError) as ctx:
                 api_app_mod.create_app()
             self.assertIn("opscryer[server]", str(ctx.exception))
             return
 
-        from fastapi.testclient import TestClient
         from opscryer.api.app import create_app
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -216,6 +225,13 @@ class TestAdaptersAndService(unittest.TestCase):
                 "OPSCRYER_ALLOWED_FRAME_ANCESTORS": "https://backstage.example.internal",
             }
             app = create_app(OpsCryerService(ui_host=PluggableUIHost(environ=env), environ=env), environ=env)
+            self.assertIn("/api/v1/graph/catalog", app.openapi()["paths"])
+
+            if importlib.util.find_spec("httpx") is None:
+                return
+
+            from fastapi.testclient import TestClient
+
             client = TestClient(app, base_url="http://127.0.0.1:8088")
 
             r_root = client.get("/")
