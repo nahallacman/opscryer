@@ -10,6 +10,8 @@ __pycache__/
 *.log
 *.pid
 dist/
+.ci-wheelhouse/*
+!.ci-wheelhouse/.gitkeep
 scratch/
 .scratch/
 .ai/local/

@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# OpsCryer OSS Pre-Commit & Pre-Push Security Guardrails
+minimum_pre_commit_version: "3.2.0"
+default_install_hook_types: [pre-commit, pre-push]
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.24.2
+    hooks:
+      - id: gitleaks
+        name: gitleaks secret scanner
+        stages: [pre-commit, pre-push]
+
+  - repo: local
+    hooks:
+      - id: rfc3986-git-url-credential-guard
+        name: RFC-3986 Git-URL Credential Guard
+        description: Rejects RFC-3986 userinfo credentials in remote URLs across files and .git/config.
+        entry: python3 scripts/git_url_credential_guard.py --check-git-remotes
+        exclude: ^tests/
+        language: system
+        types: [text]
+        stages: [pre-commit, pre-push]
+
+      - id: opscryer-v2-ci-verify
+        name: OpsCryer v2 Air-Gapped CI Verification
+        description: Verifies LF endings, OPSEC redaction, Apache-2.0 SPDX headers, <=600-LOC caps, air-gap UI, and tests.
+        entry: python3 scripts/ci_verify.py
+        language: system
+        pass_filenames: false
+        stages: [pre-push]

@@ -1,103 +1,62 @@
 # SPDX-License-Identifier: Apache-2.0
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "opscryer"
-version = "1.4.0"
-description = "OpsCryer spatial graph operations suite"
+version = "2.0.0"
+description = "OpsCryer v2 spatial knowledge graph, MLS operations gateway, and pluggable zero-build ESM UI"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "Apache-2.0"}
-dependencies = []
+keywords = ["knowledge-graph", "operations", "backstage", "spatial-ui", "mls", "air-gap", "fastapi"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: System :: Monitoring",
+    "Topic :: System :: Systems Administration",
+]
+dependencies = [
+    "meshworks>=2.0,<3.0",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+server = [
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.32,<1",
+    "pydantic>=2.9,<3",
+]
+dev = [
+    "pytest>=8.0",
+    "httpx>=0.27",
+]
+
+[project.urls]
+Homepage = "https://github.com/nahallacman/opscryer"
+Repository = "https://github.com/nahallacman/opscryer"
+Issues = "https://github.com/nahallacman/opscryer/issues"
+Changelog = "https://github.com/nahallacman/opscryer/blob/main/CHANGELOG.md"
 
 [project.scripts]
-opscryer = "opscryer_cli:main"
-opscryer-browser = "opscryer_browser:main"
-opscryer-hub = "opscryer_suite_hub:main"
+opscryer = "opscryer.cli:main"
+opscryer-server = "opscryer.api.app:main"
 
 [tool.setuptools]
 include-package-data = true
-packages = ["opscryer", "opscryer.bridge"]
-py-modules = [
-    "action_cards",
-    "capacity_planner",
-    "chaos_blast_radius",
-    "chat_walkthrough",
-    "cluster_diff_engine",
-    "cluster_harvester",
-    "cybersecurity_bridge",
-    "dataset_tree_store",
-    "demo_rehearsal",
-    "dogfood_graph",
-    "environment_adapters",
-    "epic_showcase_verifier",
-    "event_stream",
-    "executive_command_center",
-    "flight_recorder",
-    "game_observability_loop",
-    "gameday_simulator",
-    "gitops_promotion_bridge",
-    "gitops_release_cockpit",
-    "golden_path_gates",
-    "gpu_and_household_triage",
-    "graph_layers",
-    "host_snapshot_contract",
-    "http_transport",
-    "import_work_suite",
-    "incident_commander",
-    "itsm_chatops_bridge",
-    "jev_calibration_eval",
-    "jev_client",
-    "jev_knowledge_explorer",
-    "jev_tree_author",
-    "knowledge_base",
-    "live_advisor",
-    "live_currencies",
-    "live_e2e_runner",
-    "live_gitops_signals",
-    "live_metrics_poller",
-    "live_ollama_probe",
-    "live_poller",
-    "live_watch_daemon",
-    "mcp_bridge",
-    "metrics_exporter",
-    "model_tier_copilot",
-    "network_topology_inspector",
-    "noc_golden_signals",
-    "node_federation",
-    "oidc_and_openbao_inspector",
-    "oidc_rbac_verifier",
-    "openapi_spec",
-    "openbao_kms_provenance",
-    "opscryer_abstraction",
-    "opscryer_backend",
-    "opscryer_browser",
-    "opscryer_cli",
-    "opscryer_config",
-    "opscryer_showcase",
-    "opscryer_suite_hub",
-    "oscal_compliance",
-    "platform_compat",
-    "playbook_studio",
-    "pqc_security",
-    "prometheus_loki_adapter",
-    "route_registry",
-    "scale_benchmark",
-    "secops_vulnerability_cockpit",
-    "security_airlock",
-    "storage_zfs_cockpit",
-    "system_context",
-    "tactical_security_deck",
-    "telemetry_sanitizer",
-    "test_runner_fast",
-    "ticket_chat_portal",
-    "ui_theme",
-    "unit_archetypes",
-    "webhook_notifier",
-    "world_map_2d_standalone",
-    "world_map_engine",
-    "workspace_layout",
-    "yaml_shim",
-]
+
+[tool.setuptools.package-dir]
+"" = "src"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["opscryer*"]
+
+[tool.setuptools.package-data]
+opscryer = ["static/**/*", "data/*.json"]

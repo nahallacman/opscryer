@@ -1,41 +1,48 @@
 # SPDX-License-Identifier: Apache-2.0
-# OpsCryer browser container — standalone spatial topology frontend on :8088
-ARG BASE_IMAGE=python:3.11-slim
+# Supports optional offline wheelhouses via:
+#   --build-arg PIP_FIND_LINKS=/wheels --build-arg PIP_NO_INDEX=1
+FROM python:3.12-slim
 
-FROM ${BASE_IMAGE} AS stage
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    OPSCRYER_HOST=0.0.0.0 \
+    OPSCRYER_PORT=8088
 
-WORKDIR /stage
+ARG PIP_FIND_LINKS=""
+ARG PIP_NO_INDEX=""
+ARG GIT_SHA=""
+ENV OPSCRYER_GIT_SHA="${GIT_SHA}"
 
-# Copy runtime Python modules and prune non-runtime test/demo/showcase scripts so prod layers stay minimal
-COPY *.py ./
-RUN rm -f \
-    test_*.py \
-    demo_rehearsal.py \
-    epic_showcase_verifier.py \
-    import_work_suite.py \
-    live_e2e_runner.py \
-    opscryer_showcase.py
+WORKDIR /app
 
-FROM ${BASE_IMAGE}
+COPY pyproject.toml requirements.txt README.md LICENSE MANIFEST.in ./
+# Copy optional prebuilt wheels when present without failing on clean public builds.
+COPY pyproject.toml .ci-wheelhouse* /tmp/wheelhouse/
+COPY src ./src
 
-WORKDIR /opscryer
+RUN umask 022 \
+    && mkdir -p /tmp/wheelhouse \
+    && FIND_LINKS="${PIP_FIND_LINKS:-/tmp/wheelhouse}" \
+    && if [ -n "${PIP_NO_INDEX}" ]; then \
+         PIP_FIND_LINKS="${FIND_LINKS}" pip install --no-cache-dir --no-index --find-links "${FIND_LINKS}" -r requirements.txt \
+         && PIP_FIND_LINKS="${FIND_LINKS}" pip install --no-cache-dir --no-index --find-links "${FIND_LINKS}" --no-deps .; \
+       else \
+         PIP_FIND_LINKS="${FIND_LINKS}" pip install --no-cache-dir --find-links "${FIND_LINKS}" -r requirements.txt \
+         && PIP_FIND_LINKS="${FIND_LINKS}" pip install --no-cache-dir --find-links "${FIND_LINKS}" --no-deps .; \
+       fi \
+    && chmod -R a+rX /usr/local/lib/python3.12/site-packages /usr/local/bin \
+    && rm -rf /tmp/wheelhouse /app/build \
+    && useradd --uid 10001 --create-home --shell /usr/sbin/nologin opscryer \
+    && chown -R opscryer:opscryer /app
 
-# Copy pruned stdlib-only runtime modules and required data assets
-COPY --from=stage /stage/ ./
-COPY bridge ./bridge
-COPY opscryer ./opscryer
-COPY index.html config.public.example.yaml sample-graph-data.json live-cluster-sanitized.json settled_production_systems.yaml ./
-
-# External Knowledge Graph mounts live under /data (never overwrite sample-graph-data.json).
-# Example:
-#   docker run -p 8088:8088 -v /host/path/knowledge-graph.json:/data/knowledge-graph.json:ro \
-#     -e OPSCRYER_GRAPH_FILE=/data/knowledge-graph.json opscryer:latest
-RUN mkdir -p /data && useradd --create-home --uid 10001 --shell /usr/sbin/nologin opscryer && chown -R 10001:10001 /opscryer /data
-
-# No external dependencies — opscryer_browser.py uses only Python stdlib
-USER 10001
+USER 10001:10001
+# Fail the container build immediately if site-packages permissions or imports are broken for UID 10001.
+RUN python -c "import meshworks, opscryer, opscryer.api.app, fastapi, uvicorn; assert opscryer.api.app.create_app() is not None"
 
 EXPOSE 8088
 
-# Serve the OpsCryer browser on all interfaces so Backstage can reach it
-CMD ["python3", "opscryer_browser.py", "--serve", "--host", "0.0.0.0", "--port", "8088"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD ["python", "-m", "opscryer.cli", "doctor"]
+
+ENTRYPOINT ["opscryer-server"]
+CMD ["--host", "0.0.0.0", "--port", "8088"]
