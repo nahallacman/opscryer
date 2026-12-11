@@ -6,7 +6,7 @@
 - **No Read-Up (`filter_spatial_catalog_by_clearance`)**: Viewer sessions only receive full attributes for nodes whose `(classification_rank, compartments)` they dominate; non-dominated nodes are stripped (`OPAQUE`) or masked to pseudonymous structural stubs (`STUB`).
 - **No Write-Down (`*-Property`)**: Higher-tier state (`personal`, `project`, `group`, `.ai/local/`) must never be written into `company` or public OSS artifacts. Keep all committed docs, configs, and fixtures 100% generic (`example.org`, `cluster.example.org`, `203.0.113.1`) with zero personal paths, workstation URIs, internal hostnames, or contributor name lists.
 
-## 2. RFC-3986 Git-URL Credential Sanitization (`bridge/oss_guardrails.py`)
+## 2. RFC-3986 Git-URL Credential Sanitization (`opscryer.security.guardrails`)
 - Strip RFC-3986 `userinfo@` prefixes from HTTP, HTTPS, Git, credentialed SSH, database/broker URIs, and credentialed SCP git remotes before emitting any `SpatialGraphContract` node, edge, summary, or currency signal.
 - Enforce zero embedded URL credentials in `.git/config`, `.gitmodules`, and tracked files via `scripts/git_url_credential_guard.py` and `.pre-commit-config.yaml` (`gitleaks` + `rfc3986-git-url-credential-guard`).
 

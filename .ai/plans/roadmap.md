@@ -4,10 +4,10 @@
 ## Stage 1 — Foundations Shipped (`gitlab/main`)
 - [x] **Unified 3-View Canvas & 7-Level Breakdown**: `Local Links`, `Layer Boxes`, and `2D`/`2.5D`/`3D` Spatial Map sharing 7-level selection stats and technical deep-links.
 - [x] **Full-Truth Mode & Positive Pass Evidence**: Live Brain/K8s/Harbor telemetry with zero synthetic live fallbacks and explicit executed/passed verification tracking.
-- [x] **Minimal Default Loadout & Org Inheritance (`workspace_layout.py`)**: Clean `focused` default with opt-in panels/plugins and uncustomized user inheritance.
+- [x] **Minimal Default Loadout & Org Inheritance (`opscryer.core.layout`)**: Clean `focused` default with opt-in panels/plugins and uncustomized user inheritance.
 - [x] **Collapsed Ask Brain Drawer & Deep-Link Inspector**: On-demand Ask Brain query drawer wired to Brain `/api/v1/ask` plus 1-click node control-plane links.
 - [x] **Interactive `auth_required` Sign-In UI & Proxy**: `#brain-auth-banner`, `<dialog id="brain-auth-dialog">`, `sessionStorage` isolation, and per-request Brain header forwarding.
-- [x] **Repo-Native `.ai/` Cleanup & Hygiene Gate (`scripts/ci_verify.py`)**: Removed unrelated copied skills and enforced strict `.ai/` + `golden_path_gates.py` verification.
+- [x] **Repo-Native `.ai/` Cleanup & Hygiene Gate (`scripts/ci_verify.py`)**: Removed unrelated copied skills and enforced strict `.ai/` + air-gap verification via `scripts/ci_verify.py`.
 
 ## Stage 2 — Queued & Experimental Work
 - [ ] **Backstage OAuth2 PKCE Popup Flow**: Wire Backstage `OAuthApi` popup login directly into `window.postMessage({type: "opscryer:setDelegatedToken", ...})` for seamless zero-paste sign-in.

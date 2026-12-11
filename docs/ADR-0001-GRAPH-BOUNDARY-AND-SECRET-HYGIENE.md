@@ -2,7 +2,7 @@
 # ADR-0001: Bell-LaPadula (No Write-Down) Graph Boundary, RFC-3986 URL Sanitization & Vault-Ref-Only Invariants
 
 - **Status:** Accepted
-- **Scope:** `bridge/`, `scripts/`, `dogfood_graph.py`, `graph_layers.py`, `cluster_harvester.py`, `live_gitops_signals.py`, `.pre-commit-config.yaml`
+- **Scope:** `src/opscryer/security/`, `src/opscryer/core/`, `src/opscryer/adapters/`, `scripts/`, `.pre-commit-config.yaml`
 - **License:** Apache-2.0
 
 ## 1. Context & Problem Statement
@@ -29,7 +29,7 @@ Each graph entity carries an optional dominance label `(classification_rank, com
 
 ### 2.2 RFC-3986 Remote URL Credential Sanitization
 
-Before any URL is emitted into a `SpatialGraphContract` payload, currency signal, or workspace truth graph (`bridge/oss_guardrails.py`):
+Before any URL is emitted into a `SpatialGraphContract` payload, currency signal, or workspace truth graph (`opscryer.security.guardrails`):
 
 - All HTTP, HTTPS, Git, WebSocket, and FTP transport URLs strip any RFC-3986 `userinfo@` authority prefix so emitted links normalize cleanly to `https://git.example.org/org/repo.git`.
 - Credentialed SSH, database/broker URIs, and credentialed SCP-style git remotes strip embedded secret material while preserving passwordless `git@git.example.org:org/repo.git` transport syntax.
@@ -50,11 +50,11 @@ OpsCryer graphs store **pointers to secrets, never secret values**:
 
 ### 2.4 Pre-Commit & CI Gate Enforcement
 
-1. **`.pre-commit-config.yaml`:** Runs `gitleaks` alongside the pure-Python `scripts/git_url_credential_guard.py` hook (inspecting both staged text files and `.git/config` / `.gitmodules` remotes) on `pre-commit` and `pre-push`, plus `golden_path_gates.py` on `pre-push`.
+1. **`.pre-commit-config.yaml`:** Runs `gitleaks` alongside the pure-Python `scripts/git_url_credential_guard.py` hook (inspecting both staged text files and `.git/config` / `.gitmodules` remotes) on `pre-commit` and `pre-push`, plus `scripts/ci_verify.py` on `pre-push`.
 2. **`scripts/ci_verify.py`:** Executes the full unit test suite, `.ai/` hygiene checks, RFC-3986 URL credential guard (`all_files=True`, `check_git_remotes=True`), CLI entrypoint checks, and six-gate pre-push audit with explicit `checked` / `passed` counters.
 
 ## 3. Consequences
 
-- **Positive:** Graph catalogs across `bridge/opscryer_bridge.py`, `dogfood_graph.py`, `graph_layers.py`, `cluster_harvester.py`, and `live_gitops_signals.py` enforce identical stdlib-only URL stripping and Vault-ref invariants without external runtime dependencies.
+- **Positive:** Graph catalogs across `opscryer.api.service`, `opscryer.core.layers`, `opscryer.adapters.k8s_harvester`, and `opscryer.security.mls` enforce identical stdlib-only URL stripping and Vault-ref invariants without external runtime dependencies.
 - **Positive:** Developers receive immediate pre-commit feedback if a git remote or tracked file embeds RFC-3986 `userinfo@` credentials or raw secrets.
 - **Trade-off:** Callers supplying plaintext credentials in graph payloads or unapproved secret reference schemes fail fast with `SecretHygieneError` and must migrate to `vault://`, `openbao://`, `gitlab-ci-var://`, or `k8s-secret://` references.

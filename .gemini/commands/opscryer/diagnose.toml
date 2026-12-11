@@ -1,7 +1,7 @@
-description = "Run deterministic Brain (Jev + MetricPluginRegistry) diagnosis on an incident or symptom"
+description = "Search the OpsCryer v2 Spatial Knowledge Graph deterministically"
 prompt = """
-Diagnose the following operational symptom or ticket using the deterministic Brain + Live Telemetry Plugin Registry first:
-Symptom: {{args}}
+Search the OpsCryer v2 spatial catalog deterministically for the following target or symptom:
+Query: {{args}}
 
-Run: `python -c "import json, sys; sys.path.insert(0, '.'); import opscryer_abstraction as a; print(json.dumps(a.evaluate_jev_with_live_plugins({{args!r}}), indent=2))"`
+Run: `opscryer search {{args}}`
 """
