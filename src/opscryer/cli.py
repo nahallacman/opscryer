@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "doctor":
         _print_json(
             {
-                "version": "2.0.0",
+                "version": "2.0.1",
                 "runtime": detect_runtime_capabilities(),
                 "config": dump_sanitized_config(),
                 "contract": service.contract_info(),

@@ -100,7 +100,7 @@ def handle_mcp_jsonrpc(
             {
                 "protocolVersion": MCP_PROTOCOL_VERSION,
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "opscryer-readonly-mcp", "version": "2.0.0"},
+                "serverInfo": {"name": "opscryer-readonly-mcp", "version": "2.0.1"},
             },
         )
     if method == "ping":

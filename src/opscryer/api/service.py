@@ -11,7 +11,13 @@ from pathlib import Path
 import threading
 from typing import Any, Iterator, Mapping
 
-from opscryer.adapters.brain_proxy import get_brain_api_url, proxy_brain_json_request
+from opscryer.adapters.brain_proxy import (
+    LiveTruthSourceUnavailableError,
+    fetch_live_brain_catalog,
+    get_brain_api_url,
+    is_truth_mode_enabled,
+    proxy_brain_json_request,
+)
 from opscryer.adapters.cluster_diff import summarize_live_cluster_health
 from opscryer.adapters.k8s_harvester import harvest_cluster_snapshot
 from opscryer.adapters.mcp_bridge import handle_mcp_jsonrpc
@@ -178,16 +184,19 @@ class OpsCryerService:
 
         env = self._env()
         brain_url = get_brain_api_url(environ=env)
-        if brain_url and not adapter_profile:
-            status, body = proxy_brain_json_request(
-                "/api/v1/graph/catalog",
-                incoming_headers=headers,
-                environ=env,
+        # Route default and explicit live_brain requests to the configured Brain API (failing closed in truth mode).
+        if brain_url and adapter_profile in ("", "live_brain"):
+            live_catalog = fetch_live_brain_catalog(incoming_headers=headers, environ=env)
+            if live_catalog is not None:
+                return live_catalog
+        if adapter_profile == "live_brain" and not brain_url and is_truth_mode_enabled(env):
+            raise LiveTruthSourceUnavailableError(
+                "Live Truth Source Unreachable: OPSCRYER_BRAIN_API_URL is not configured.",
+                status_code=503,
+                upstream_status=0,
             )
-            if status == 200 and isinstance(body, dict) and isinstance(body.get("nodes"), list):
-                return body
 
-        if adapter_profile:
+        if adapter_profile and adapter_profile != "live_brain":
             adapter = get_environment_adapter(adapter_profile)
             return adapter.load_catalog(live=live)
 
@@ -227,7 +236,7 @@ class OpsCryerService:
         payload: dict[str, Any] = {
             "status": "ok",
             "service": "opscryer",
-            "version": "2.0.0",
+            "version": "2.0.1",
             "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
         git_sha = str(self._env().get("OPSCRYER_GIT_SHA") or self._env().get("GIT_SHA") or "").strip()
@@ -344,7 +353,10 @@ class OpsCryerService:
         url = get_brain_api_url(environ=env)
         if not url:
             return {"connected": False, "mode": "standalone", "brain_url_configured": False}
-        status, body = proxy_brain_json_request("/healthz", incoming_headers=headers, environ=env)
+        # Probe authenticated /api/status so TokenReview/bearer failures are not masked by public /healthz.
+        status, body = proxy_brain_json_request("/api/status", incoming_headers=headers, environ=env)
+        if status == 404:
+            status, body = proxy_brain_json_request("/healthz", incoming_headers=headers, environ=env)
         return {
             "connected": status == 200,
             "mode": "brain_proxy",
@@ -571,6 +583,7 @@ class OpsCryerService:
 __all__ = [
     "CORE_GET_ROUTES",
     "CORE_POST_ROUTES",
+    "LiveTruthSourceUnavailableError",
     "OpsCryerService",
     "SSECapacityExceededError",
 ]

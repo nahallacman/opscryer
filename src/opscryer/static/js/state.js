@@ -30,6 +30,7 @@ export const state = {
   hostOrigin: null,
   searchHits: [],
   sseStatus: "Idle",
+  truthError: "",
 };
 
 export function subscribe(fn) {

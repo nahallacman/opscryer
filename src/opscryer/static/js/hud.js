@@ -12,8 +12,12 @@ export function renderStatusBanners() {
   const srcEl = document.getElementById("banner-sources");
 
   if (truthEl) {
-    const mode = state.bootstrap?.ui_mode || "builtin";
-    truthEl.textContent = `Truth: Adapter=${state.adapter} | UI=${mode}`;
+    if (state.truthError) {
+      truthEl.textContent = state.truthError;
+    } else {
+      const mode = state.bootstrap?.ui_mode || "builtin";
+      truthEl.textContent = `Truth: Adapter=${state.adapter} | UI=${mode}`;
+    }
   }
   if (authEl) {
     const count = Object.keys(state.delegatedTokens || {}).length;

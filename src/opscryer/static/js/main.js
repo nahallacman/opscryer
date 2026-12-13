@@ -95,26 +95,32 @@ function renderAllViews() {
 
 async function loadOperationalData() {
   const adapter = state.adapter;
-  const [catalog, sources, levels, tree, map2d, map3d, currencies] = await Promise.all([
-    fetchCatalog(adapter),
-    fetchSources(),
-    fetchLevels(adapter),
-    fetchDatasetTree(adapter),
-    fetchWorldMap2d(state.layoutMode2d, adapter),
-    fetchWorldMap3d(state.layoutMode3d, adapter),
-    fetchCurrencies(adapter),
-  ]);
+  try {
+    const [catalog, sources, levels, tree, map2d, map3d, currencies] = await Promise.all([
+      fetchCatalog(adapter),
+      fetchSources(),
+      fetchLevels(adapter),
+      fetchDatasetTree(adapter),
+      fetchWorldMap2d(state.layoutMode2d, adapter),
+      fetchWorldMap3d(state.layoutMode3d, adapter),
+      fetchCurrencies(adapter),
+    ]);
 
-  state.catalog = catalog;
-  state.sources = sources;
-  state.levels = levels;
-  state.worldMap2d = map2d;
-  state.worldMap3d = map3d;
-  state.currencies = currencies;
+    state.truthError = "";
+    state.catalog = catalog;
+    state.sources = sources;
+    state.levels = levels;
+    state.worldMap2d = map2d;
+    state.worldMap3d = map3d;
+    state.currencies = currencies;
 
-  loadDatasetTree(tree);
-  renderCurrenciesBar(document.getElementById("currencies-bar"), currencies);
-  renderAllViews();
+    loadDatasetTree(tree);
+    renderCurrenciesBar(document.getElementById("currencies-bar"), currencies);
+    renderAllViews();
+  } catch (err) {
+    state.truthError = err?.message || "Live Truth Source Unreachable";
+    renderStatusBanners();
+  }
 }
 
 async function bootstrapApp() {
@@ -123,10 +129,12 @@ async function bootstrapApp() {
     fetchWorkspaceConfig(),
   ]);
   state.bootstrap = bootstrap;
-  state.adapter = bootstrap.default_adapter_profile || "mock_dev";
+  const qs = new URLSearchParams(window.location.search);
+  const demoRequested = qs.get("demo") === "1" || qs.get("demo") === "true";
+  state.adapter = demoRequested ? "mock_dev" : (bootstrap.default_adapter_profile || "mock_dev");
 
   const badge = document.getElementById("ui-version-badge");
-  if (badge) badge.textContent = `v${bootstrap.version || "2.0.0"}`;
+  if (badge) badge.textContent = `v${bootstrap.version || "2.0.1"}`;
   const adapterSel = document.getElementById("adapter-select");
   if (adapterSel) adapterSel.value = state.adapter;
 

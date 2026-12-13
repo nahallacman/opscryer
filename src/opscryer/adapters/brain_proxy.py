@@ -26,6 +26,49 @@ _TOKEN_CACHE_LOCK = threading.Lock()
 _TOKEN_CACHE: dict[str, Any] = {"path": "", "mtime": 0.0, "token": ""}
 
 
+class LiveTruthSourceUnavailableError(RuntimeError):
+    """Raised in truth mode when the configured Live Brain API cannot supply an authenticated catalog."""
+
+    def __init__(self, message: str, *, status_code: int = 503, upstream_status: int = 0) -> None:
+        super().__init__(message)
+        self.status_code = int(status_code)
+        self.upstream_status = int(upstream_status)
+
+
+def is_truth_mode_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """Return True iff OPSCRYER_TRUTH_MODE is enabled (fail-closed against synthetic demo substitution)."""
+    env = environ if environ is not None else os.environ
+    return str(env.get("OPSCRYER_TRUTH_MODE") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def fetch_live_brain_catalog(
+    *,
+    incoming_headers: Mapping[str, str] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """Fetch the live Brain catalog, failing closed when OPSCRYER_TRUTH_MODE=1."""
+    env = environ if environ is not None else os.environ
+    status, body = proxy_brain_json_request(
+        "/api/v1/graph/catalog",
+        incoming_headers=incoming_headers,
+        environ=env,
+    )
+    if status == 200 and isinstance(body, dict) and isinstance(body.get("nodes"), list):
+        return body
+    if is_truth_mode_enabled(env):
+        if status in (401, 403):
+            reason = f"Authentication required for Live Brain API access (HTTP {status})"
+        else:
+            reason = f"Live Brain API returned HTTP {status}"
+        raise LiveTruthSourceUnavailableError(
+            f"Live Truth Source Unreachable: {reason} — synthetic demo data is NOT substituted "
+            "(append ?demo=1 only for offline demo preview).",
+            status_code=503,
+            upstream_status=status,
+        )
+    return None
+
+
 def validate_upstream_url(url: str) -> str:
     """Validate that an upstream Brain URL is safe against SSRF, IMDS, octal/decimal IPs, and embedded credentials."""
     cleaned = str(url or "").strip()
@@ -158,10 +201,13 @@ def proxy_brain_json_request(
 
 
 __all__ = [
+    "LiveTruthSourceUnavailableError",
     "MAX_BRAIN_RESPONSE_BYTES",
     "extract_brain_delegated_headers",
+    "fetch_live_brain_catalog",
     "get_brain_api_bearer_token",
     "get_brain_api_url",
+    "is_truth_mode_enabled",
     "proxy_brain_json_request",
     "validate_upstream_url",
 ]

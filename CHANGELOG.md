@@ -4,6 +4,16 @@
 All notable changes to **OpsCryer** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [2.0.1] - 2026-12-12
+
+### Fixed
+- **Default `live_brain` Adapter Selection**: Automatically select the `live_brain` adapter profile in `/api/v1/ui/bootstrap` and catalog routing whenever `OPSCRYER_BRAIN_API_URL` is configured (unless `OPSCRYER_ADAPTER_PROFILE` is explicitly overridden or `?demo=1` / `?demo=true` is requested).
+- **Fail-Closed Truth Mode (`OPSCRYER_TRUTH_MODE=1`)**: Added `LiveTruthSourceUnavailableError` and `fetch_live_brain_catalog()` so upstream Brain API failures (e.g., HTTP `401`/`403` or unreachable upstream) return HTTP `503` (`live_truth_source_unreachable`) instead of silently substituting synthetic demo catalog data, while preserving explicit `?demo=1` offline preview.
+- **Authenticated Brain Status Probe**: Updated `/api/v1/brain/status` to probe the authenticated `/api/status` endpoint (falling back to `/healthz` only on HTTP `404`) so authentication or bearer-token errors are not masked by unauthenticated health checks.
+
+### Added
+- **Live Brain UI Controls & Truth-Error Banner**: Added the `Live Brain API` (`live_brain`) option to the adapter selector in `index.html` and wired `state.truthError` through `main.js` and `hud.js` to display live truth-source errors directly in the status banner.
+
 ## [2.0.0] - 2026-12-10
 
 ### Added

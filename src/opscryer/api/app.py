@@ -8,7 +8,11 @@ import time
 from typing import Any, Mapping
 
 from opscryer.adapters.metrics_poller import record_http_request
-from opscryer.api.service import OpsCryerService, SSECapacityExceededError
+from opscryer.api.service import (
+    LiveTruthSourceUnavailableError,
+    OpsCryerService,
+    SSECapacityExceededError,
+)
 from opscryer.config import configure_logging, load_unified_config
 from opscryer.security.headers import (
     MAX_REQUEST_BODY_BYTES,
@@ -72,7 +76,7 @@ def create_app(
 
     app = FastAPI(
         title="OpsCryer Spatial Operations API",
-        version="2.0.0",
+        version="2.0.1",
         description="Read-only spatial observability, MLS-enforced graph explorer, and zero-build ESM UI host.",
     )
 
@@ -111,6 +115,15 @@ def create_app(
 
         try:
             response = await call_next(request)
+        except LiveTruthSourceUnavailableError as exc:
+            response = JSONResponse(
+                {
+                    "error": "live_truth_source_unreachable",
+                    "detail": str(exc),
+                    "upstream_status": exc.upstream_status,
+                },
+                status_code=exc.status_code,
+            )
         except Exception:
             # Redact unhandled exceptions to avoid leaking tracebacks or file paths.
             response = JSONResponse({"error": "internal_server_error"}, status_code=500)
