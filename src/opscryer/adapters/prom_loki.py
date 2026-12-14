@@ -11,6 +11,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from opscryer.adapters.brain_proxy import validate_upstream_url
 from opscryer.adapters.http_client import urlopen_with_retry
 from opscryer.core.contract import CONTRACT_VERSION
 from opscryer.security.sanitizer import sanitize_telemetry
@@ -47,14 +48,8 @@ OFFLINE_OBSERVABILITY_FIXTURE: dict[str, Any] = {
 
 def _validate_observability_url(url: str) -> bool:
     try:
-        parsed = urllib.parse.urlparse(url)
+        validate_upstream_url(url)
     except ValueError:
-        return False
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return False
-    if parsed.username or parsed.password:
-        return False
-    if parsed.hostname.strip().lower() in ("169.254.169.254", "metadata.google.internal", "100.100.100.200"):
         return False
     return True
 

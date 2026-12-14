@@ -46,6 +46,7 @@ from opscryer.core.dataset_tree import PRIMARY_DATASET_ID, build_normalized_data
 from opscryer.core.event_bus import (
     _DEFAULT_SSE_SLOTS,
     get_delta,
+    parse_last_event_id,
     publish_event,
     stream_events_generator,
 )
@@ -122,11 +123,14 @@ class _ManagedSSEStream:
         self._inner = inner
         self._release_fn = release_fn
         self._released = False
+        self._lock = threading.Lock()
 
     def _release_once(self) -> None:
-        if not self._released:
+        with self._lock:
+            if self._released:
+                return
             self._released = True
-            self._release_fn()
+        self._release_fn()
 
     def __iter__(self) -> _ManagedSSEStream:
         return self
@@ -134,10 +138,7 @@ class _ManagedSSEStream:
     def __next__(self) -> bytes:
         try:
             return next(self._inner).encode("utf-8")
-        except StopIteration:
-            self._release_once()
-            raise
-        except Exception:
+        except BaseException:
             self._release_once()
             raise
 
@@ -323,7 +324,7 @@ class OpsCryerService:
         return 200, engine.search(str(query), limit=max(1, min(100, int(limit))))
 
     def graph_delta(self, *, since_seq: int = 0, headers: Mapping[str, str] | None = None) -> dict[str, Any]:
-        raw = get_delta(since_seq=max(0, int(since_seq)))
+        raw = get_delta(since_seq=parse_last_event_id(since_seq))
         return filter_gateway_json_payload_by_mls(raw, environ=self._env())
 
     def graph_levels(
@@ -401,7 +402,10 @@ class OpsCryerService:
                 environ=env,
             )
         event_type = str(sanitized.get("event_type") or "dynamic_observation")
-        seq_id = publish_event("graph", event_type, sanitized)
+        try:
+            seq_id = publish_event("graph", event_type, sanitized)
+        except ValueError:
+            return 400, {"error": "invalid_event_type"}
         evt = {"seq_id": seq_id, "event_type": event_type, "data": sanitized}
         with self._lock:
             self._dynamic_events.append(evt)
@@ -561,14 +565,19 @@ class OpsCryerService:
     ) -> Iterator[bytes]:
         if not _DEFAULT_SSE_SLOTS.acquire():
             raise SSECapacityExceededError("Maximum concurrent SSE streams reached")
-        viewer_rank, viewer_comps = resolve_gateway_mls_clearance(self._env())
-        gen = stream_events_generator(
-            since_seq=last_event_id if last_event_id > 0 else None,
-            max_events=max_events,
-            timeout=timeout,
-            event_filter=lambda chunk: is_sse_chunk_permitted_by_mls(chunk, viewer_rank, viewer_comps),
-        )
-        return _ManagedSSEStream(gen, _DEFAULT_SSE_SLOTS.release)
+        try:
+            safe_last_id = parse_last_event_id(last_event_id)
+            viewer_rank, viewer_comps = resolve_gateway_mls_clearance(self._env())
+            gen = stream_events_generator(
+                since_seq=safe_last_id if safe_last_id > 0 else None,
+                max_events=max_events,
+                timeout=timeout,
+                event_filter=lambda chunk: is_sse_chunk_permitted_by_mls(chunk, viewer_rank, viewer_comps),
+            )
+            return _ManagedSSEStream(gen, _DEFAULT_SSE_SLOTS.release)
+        except BaseException:
+            _DEFAULT_SSE_SLOTS.release()
+            raise
 
 
 __all__ = [

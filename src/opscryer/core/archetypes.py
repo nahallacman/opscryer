@@ -19,12 +19,21 @@ MAX_SVG_DEPTH = 6
 MAX_ICON_LAYERS = 16
 
 _VALID_TYPE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,47}$")
+_VALID_SILHOUETTE_RE = re.compile(r"^[a-z0-9_-]{1,48}$")
 _VALID_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _VALID_SVG_HEX_RE = re.compile(r"^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$")
 _VALID_PATH_D_RE = re.compile(r"^[0-9eE.,+\-\sMmLlHhVvCcSsQqTtAaZz]{1,2048}$")
 _VALID_POINTS_RE = re.compile(r"^[0-9eE.,+\-\s]{1,1024}$")
+_XML_DECL_RE = re.compile(
+    r"^\s*<\?xml\s+version=['\"][0-9.]+['\"](?:\s+encoding=['\"][A-Za-z0-9._-]+['\"])?\s*\?>",
+    re.IGNORECASE,
+)
 
 _SAFE_SVG_TAGS = frozenset({"svg", "g", "path", "circle", "rect", "ellipse", "line", "polygon", "polyline"})
+_SAFE_SVG_NAMESPACES = frozenset({"", "http://www.w3.org/2000/svg"})
+_FORBIDDEN_SVG_ATTRS = frozenset(
+    {"href", "style", "filter", "clip-path", "mask", "src", "srcdoc", "action", "formaction", "base", "attributename"}
+)
 _SAFE_SVG_COLOR_NAMES = frozenset(
     {
         "none", "transparent", "currentcolor", "white", "black", "cyan", "gold", "amber", "red",
@@ -175,6 +184,8 @@ def _strip_ns(tag: str) -> str:
 
 
 def _parse_finite_float(raw: Any, label: str, *, min_val: float | None = None, max_val: float | None = None) -> float:
+    if isinstance(raw, bool):
+        raise ValueError(f"Boolean SVG/icon value rejected for '{label}'")
     try:
         val = float(raw)
     except (TypeError, ValueError) as exc:
@@ -235,6 +246,11 @@ def sanitize_custom_svg(raw_svg: str) -> dict[str, Any]:
     for bad in _FORBIDDEN_SVG_SUBSTRINGS:
         if bad in lowered:
             raise ValueError(f"SVG contains forbidden construct: {bad}")
+    # Reject XML processing instructions (e.g. <?xml-stylesheet?>) except a single plain leading <?xml ...?> header.
+    if "<?" in raw_svg:
+        decl_match = _XML_DECL_RE.match(raw_svg)
+        if decl_match is None or raw_svg.count("<?") > 1:
+            raise ValueError("SVG contains disallowed XML processing instruction")
     try:
         root = ET.fromstring(raw_svg)
     except ET.ParseError as exc:
@@ -250,18 +266,29 @@ def sanitize_custom_svg(raw_svg: str) -> dict[str, Any]:
         nonlocal elem_count
         if depth > MAX_SVG_DEPTH:
             raise ValueError(f"SVG nesting depth exceeds limit ({MAX_SVG_DEPTH})")
+        if node.tag.startswith("{"):
+            ns_uri = node.tag[1:].split("}", 1)[0]
+            if ns_uri not in _SAFE_SVG_NAMESPACES:
+                raise ValueError(f"Disallowed SVG XML namespace '{ns_uri}'")
         tag = _strip_ns(node.tag)
         if tag not in _SAFE_SVG_TAGS:
             raise ValueError(f"Disallowed SVG element <{tag}>")
+        if (node.text and node.text.strip()) or (node.tail and node.tail.strip()):
+            raise ValueError(f"Disallowed text content inside geometric SVG element <{tag}>")
         elem_count += 1
         if elem_count > MAX_SVG_ELEMENTS:
             raise ValueError(f"SVG element count exceeds limit ({MAX_SVG_ELEMENTS})")
-        for attr_key in node.attrib:
+        for attr_key, attr_val in node.attrib.items():
             local_attr = _strip_ns(attr_key)
-            if local_attr.startswith("on") or local_attr in {"href", "style", "filter", "clip-path", "mask"}:
+            if local_attr.startswith("on") or local_attr in _FORBIDDEN_SVG_ATTRS:
                 raise ValueError(f"Disallowed SVG attribute '{local_attr}'")
             if ":" in attr_key and attr_key.lower().endswith(":href"):
                 raise ValueError("Disallowed SVG xlink:href attribute")
+            # Re-check XML-entity-decoded attribute values against forbidden active-content substrings.
+            decoded_val = str(attr_val or "").lower()
+            for bad in _FORBIDDEN_SVG_SUBSTRINGS:
+                if bad in decoded_val:
+                    raise ValueError(f"SVG attribute '{local_attr}' contains forbidden construct: {bad}")
 
         style = dict(inherited)
         if "fill" in node.attrib:
@@ -384,11 +411,15 @@ def validate_and_normalize_unit_type(payload: Mapping[str, Any]) -> dict[str, An
             {"shape": "diamond", "cx": 32.0, "cy": 32.0, "r": 12.0, "fill": color_accent.upper()},
         ]
 
+    silhouette = str(payload.get("silhouette") or ("custom_svg" if svg_spec else "custom_layered")).strip().lower()
+    if not _VALID_SILHOUETTE_RE.fullmatch(silhouette):
+        raise ValueError("silhouette must match ^[a-z0-9_-]{1,48}$")
+
     return {
         "type_id": type_id, "display_name": display_name, "category": category,
         "color_primary": color_primary.upper(), "color_accent": color_accent.upper(),
         "unit_scale": unit_scale, "z_elevation": z_elevation, "formation": formation, "priority": priority,
-        "silhouette": str(payload.get("silhouette") or ("custom_svg" if svg_spec else "custom_layered")),
+        "silhouette": silhouette,
         "match_kinds": _sanitize_str_list(payload.get("match_kinds"), field="match_kinds"),
         "match_domains": _sanitize_str_list(payload.get("match_domains"), field="match_domains"),
         "match_prefixes": _sanitize_str_list(payload.get("match_prefixes"), field="match_prefixes"),

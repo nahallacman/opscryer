@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 from typing import Any, Mapping
+import urllib.parse
 
 from opscryer.platform import get_platform_adapter
 from opscryer.security.headers import (
@@ -17,6 +18,7 @@ from opscryer.security.host_snapshot import parse_allowed_host_origins
 
 
 DEFAULT_BUILTIN_UI_DIR = Path(__file__).resolve().parent / "static"
+MAX_STATIC_ASSET_BYTES = 16 * 1024 * 1024  # 16 MiB cap preventing oversized static read DoS
 
 _SAFE_MIME_TYPES: dict[str, str] = {
     ".html": "text/html; charset=utf-8",
@@ -80,22 +82,44 @@ class PluggableUIHost:
     def _validate_relative_path(self, rel_path: str) -> list[str]:
         if not isinstance(rel_path, str):
             raise UIAssetError(400, "Asset path must be a string")
-        if "\x00" in rel_path or "\\" in rel_path:
-            raise UIAssetError(400, "Asset path contains forbidden characters")
-        for ch in rel_path:
-            if ord(ch) < 32 or ord(ch) == 127:
-                raise UIAssetError(400, "Asset path contains control characters")
+
+        adapter = get_platform_adapter()
+        candidates: list[str] = [rel_path]
+        decoded = rel_path
+        # Iteratively percent-decode up to 3 rounds to catch single/double-encoded traversal and NUL/backslash smuggling.
+        for _ in range(3):
+            nxt = urllib.parse.unquote(decoded)
+            if nxt == decoded:
+                break
+            candidates.append(nxt)
+            decoded = nxt
+        if urllib.parse.unquote(decoded) != decoded:
+            raise UIAssetError(403, "Excessively percent-encoded asset path rejected")
+
+        for candidate in candidates:
+            # Reject NUL bytes, backslashes, NTFS stream/drive colons, query/fragment chars, and control characters.
+            if any(ch in candidate for ch in ("\x00", "\\", ":", "?", "#")) or any(
+                ord(ch) < 32 or ord(ch) == 127 for ch in candidate
+            ):
+                raise UIAssetError(400, "Asset path contains forbidden characters")
+            cand_clean = candidate.lstrip("/")
+            for seg in (s for s in cand_clean.split("/") if s != ""):
+                # Reject traversal, dotfiles, trailing dots/spaces (NTFS normalization), and OS-reserved names.
+                if (
+                    seg in (".", "..")
+                    or seg.startswith(".")
+                    or seg.endswith((".", " "))
+                    or adapter.is_reserved_filename(seg)
+                ):
+                    raise UIAssetError(403, f"Asset path segment rejected: {seg!r}")
+
+        if decoded != rel_path and decoded.count("/") != rel_path.count("/"):
+            raise UIAssetError(403, "Encoded path separator rejected")
 
         cleaned = rel_path.lstrip("/")
         if not cleaned:
             return ["index.html"]
-        parts = [seg for seg in cleaned.split("/") if seg != ""]
-        adapter = get_platform_adapter()
-        for seg in parts:
-            # Reject directory traversal, dot-segments, and OS-reserved filenames.
-            if seg in (".", "..") or seg.startswith(".") or adapter.is_reserved_filename(seg):
-                raise UIAssetError(403, f"Asset path segment rejected: {seg!r}")
-        return parts
+        return [seg for seg in cleaned.split("/") if seg != ""]
 
     def resolve_asset_path(
         self,
@@ -135,6 +159,8 @@ class PluggableUIHost:
         """Read a validated UI asset and attach strict CSP and security headers."""
         env = environ if environ is not None else (self._environ if self._environ is not None else os.environ)
         target = self.resolve_asset_path(rel_path, environ=env)
+        if target.stat().st_size > MAX_STATIC_ASSET_BYTES:
+            raise UIAssetError(413, "Requested UI asset exceeds maximum allowed size")
         ext = target.suffix.lower()
         content_type = _SAFE_MIME_TYPES[ext]
         is_html = ext in _HTML_EXTENSIONS

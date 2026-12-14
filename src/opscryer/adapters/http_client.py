@@ -120,6 +120,9 @@ def urlopen_with_retry(
             with opener.open(request, timeout=timeout) as resp:
                 status = int(getattr(resp, "status", 200))
                 headers = {k.lower(): v for k, v in resp.headers.items()}
+                raw_cl = str(headers.get("content-length") or "").strip()
+                if raw_cl.isascii() and raw_cl.isdigit() and int(raw_cl) > max_bytes:
+                    raise ValueError(f"Upstream response Content-Length exceeded {max_bytes} byte limit")
                 body = resp.read(max_bytes + 1)
                 if len(body) > max_bytes:
                     raise ValueError(f"Upstream response exceeded {max_bytes} byte limit")
@@ -127,8 +130,8 @@ def urlopen_with_retry(
                     circuit_breaker.record_success()
                 return status, headers, body
         except urllib.error.HTTPError as exc:
-            # Do not retry client 4xx errors; only retry transient 5xx responses.
-            if 400 <= exc.code < 500 or attempt + 1 >= attempts:
+            # Never retry blocked 3xx redirects or client 4xx errors; only retry transient 5xx responses.
+            if 300 <= exc.code < 500 or attempt + 1 >= attempts:
                 if exc.code >= 500 and circuit_breaker is not None:
                     circuit_breaker.record_failure()
                 raise
