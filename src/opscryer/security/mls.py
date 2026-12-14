@@ -20,6 +20,19 @@ _UNREACHABLE_MLS_META: dict[str, Any] = {
     "visibility": "OPAQUE",
 }
 _VISIBILITY_STRICTNESS: dict[str, int] = {"FULL": 0, "STUB": 1, "OPAQUE": 2}
+DEFAULT_OMNIBUS_API_URL = "http://127.0.0.1:8091"
+
+
+def resolve_lease_request_url(environ: Mapping[str, str] | None = None) -> str:
+    """Resolve STUB lease URL from OPSCRYER_OMNIBUS_API_URL (fallback OPSCRYER_BRAIN_API_URL, default :8091)."""
+    env = environ if environ is not None else os.environ
+    raw = str(env.get("OPSCRYER_OMNIBUS_API_URL") or "").strip() or str(env.get("OPSCRYER_BRAIN_API_URL") or "").strip()
+    # Fall back to loopback :8091 when unset, non-http(s), missing host, or containing control/query/fragment chars.
+    if not raw or not raw.lower().startswith(("http://", "https://")) or not raw.split("://", 1)[1].strip("/") or any(
+        ch.isspace() or ord(ch) < 32 or ord(ch) >= 127 or ch in ("?", "#", "\\") for ch in raw
+    ):
+        return f"{DEFAULT_OMNIBUS_API_URL}/request-lease"
+    return f"{raw.rstrip('/')}/request-lease"
 
 
 def _safe_level_index(raw: Any, default: int = 1) -> int:
@@ -175,6 +188,8 @@ def filter_spatial_catalog_by_clearance(
     viewer_rank: int = 0,
     viewer_compartments: list[str] | None = None,
     system_high: bool = False,
+    *,
+    environ: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Filter or scrub SpatialGraphContract nodes according to viewer ``(rank, compartments)`` dominance."""
     clean_input = sanitize_and_validate_graph_payload(dict(catalog)) if isinstance(catalog, Mapping) else {}
@@ -261,7 +276,7 @@ def filter_spatial_catalog_by_clearance(
                 "section": str(node.get("section") or "section_2_processes"),
                 "level_index": _safe_level_index(node.get("level_index"), default=2),
                 "summary": redacted_msg,
-                "primary_url": "http://127.0.0.1:8089/request-lease",
+                "primary_url": resolve_lease_request_url(environ),
                 "drilldown_children": [],
                 "redacted": True,
                 "mls": {"classification_rank": node_rank, "visibility": "STUB", "redacted": True},
@@ -309,12 +324,7 @@ def filter_spatial_catalog_by_clearance(
                 continue
             if isinstance(src_entry.get("nodes"), list):
                 filtered_sources.append(
-                    filter_spatial_catalog_by_clearance(
-                        src_entry,
-                        viewer_rank=v_rank,
-                        viewer_compartments=sorted(comp_set),
-                        system_high=False,
-                    )
+                    filter_spatial_catalog_by_clearance(src_entry, v_rank, sorted(comp_set), False, environ=environ)
                 )
             else:
                 filtered_sources.append(src_entry)
@@ -368,12 +378,7 @@ def filter_gateway_catalog_by_mls(
         str(env.get("OPSCRYER_VIEWER_RANK", "") or "").strip()
         or str(env.get("OPSCRYER_VIEWER_COMPARTMENTS", "") or "").strip()
     )
-    filtered = filter_spatial_catalog_by_clearance(
-        payload,
-        viewer_rank=viewer_rank,
-        viewer_compartments=viewer_comps,
-        system_high=False,
-    )
+    filtered = filter_spatial_catalog_by_clearance(payload, viewer_rank, viewer_comps, False, environ=env)
     posture = filtered.get("security_posture") or {}
     if not (had_posture or has_mls_nodes or explicit_env or posture.get("redacted_stub_count", 0) > 0):
         filtered.pop("security_posture", None)
@@ -578,6 +583,7 @@ def is_sse_chunk_permitted_by_mls(
 
 
 __all__ = [
+    "DEFAULT_OMNIBUS_API_URL",
     "extract_node_mls",
     "filter_gateway_catalog_by_mls",
     "filter_gateway_json_payload_by_mls",
@@ -585,4 +591,5 @@ __all__ = [
     "is_mls_meta_dominated",
     "is_sse_chunk_permitted_by_mls",
     "resolve_gateway_mls_clearance",
+    "resolve_lease_request_url",
 ]

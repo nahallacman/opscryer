@@ -365,7 +365,10 @@ def build_security_headers(
         headers["X-Frame-Options"] = "DENY"
     if is_api_json:
         headers["Cache-Control"] = "no-store"
-        headers["Vary"] = "Origin, Authorization, X-Brain-Delegated-Tokens"
+        headers["Vary"] = (
+            "Origin, Authorization, X-Omnibus-Delegated-Token, "
+            "X-OpsCryer-Delegated-Token, X-Brain-Delegated-Token, X-Brain-Delegated-Tokens"
+        )
     return headers
 
 

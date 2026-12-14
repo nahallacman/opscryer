@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""SSRF-hardened Brain API proxy with token file hot-reload and MLS response filtering."""
+"""SSRF-hardened Omnibus/Brain API proxy with token file hot-reload and MLS response filtering."""
 
 from __future__ import annotations
 
@@ -46,12 +46,17 @@ _NUMERIC_OBFUSCATED_IP_RE = re.compile(
     r"^(?:0[xX][0-9a-fA-F]+|0[0-7]*|[0-9]+)(?:\.(?:0[xX][0-9a-fA-F]+|0[0-7]*|[0-9]+)){0,3}$"
 )
 _ALLOWED_PROXY_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"})
+_DELEGATED_TOKEN_HEADERS: tuple[str, ...] = (
+    "x-omnibus-delegated-token",
+    "x-opscryer-delegated-token",
+    "x-brain-delegated-token",
+)
 _TOKEN_CACHE_LOCK = threading.Lock()
 _TOKEN_CACHE: dict[str, Any] = {"path": "", "mtime": 0.0, "token": ""}
 
 
 class LiveTruthSourceUnavailableError(RuntimeError):
-    """Raised in truth mode when the configured Live Brain API cannot supply an authenticated catalog."""
+    """Raised in truth mode when the configured Live Omnibus API cannot supply an authenticated catalog."""
 
     def __init__(self, message: str, *, status_code: int = 503, upstream_status: int = 0) -> None:
         super().__init__(message)
@@ -70,7 +75,7 @@ def fetch_live_brain_catalog(
     incoming_headers: Mapping[str, str] | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> dict[str, Any] | None:
-    """Fetch the live Brain catalog, failing closed when OPSCRYER_TRUTH_MODE=1."""
+    """Fetch the live Omnibus/Brain catalog, failing closed when OPSCRYER_TRUTH_MODE=1."""
     env = environ if environ is not None else os.environ
     status, body = proxy_brain_json_request(
         "/api/v1/graph/catalog",
@@ -81,9 +86,9 @@ def fetch_live_brain_catalog(
         return body
     if is_truth_mode_enabled(env):
         if status in (401, 403):
-            reason = f"Authentication required for Live Brain API access (HTTP {status})"
+            reason = f"Authentication required for Live Omnibus API access (HTTP {status})"
         else:
-            reason = f"Live Brain API returned HTTP {status}"
+            reason = f"Live Omnibus API returned HTTP {status}"
         raise LiveTruthSourceUnavailableError(
             f"Live Truth Source Unreachable: {reason} — synthetic demo data is NOT substituted "
             "(append ?demo=1 only for offline demo preview).",
@@ -170,14 +175,14 @@ def validate_upstream_url(url: str) -> str:
 
 
 def get_brain_api_url(environ: Mapping[str, str] | None = None) -> str:
-    """Resolve configured Omnibus/Brain API base URL, validating it if present."""
+    """Resolve configured Omnibus API base URL (with legacy Brain fallback), validating it if present."""
     env = environ if environ is not None else os.environ
-    raw = str(env.get("OPSCRYER_OMNIBUS_API_URL") or env.get("OPSCRYER_BRAIN_API_URL") or "").strip()
+    raw = str(env.get("OPSCRYER_OMNIBUS_API_URL") or "").strip() or str(env.get("OPSCRYER_BRAIN_API_URL") or "").strip()
     if not raw:
         return ""
     validated = validate_upstream_url(raw)
     if urllib.parse.urlparse(validated).query:
-        raise ValueError("Upstream Brain base URL must not contain query parameters")
+        raise ValueError("Upstream Omnibus/Brain base URL must not contain query parameters")
     return validated
 
 
@@ -189,26 +194,38 @@ def _sanitize_bearer_token(raw: str) -> str:
     return token
 
 
+def _read_token_file(token_file: str) -> str | None:
+    if not token_file:
+        return None
+    path = Path(token_file)
+    if not path.is_file():
+        return None
+    mtime = path.stat().st_mtime
+    with _TOKEN_CACHE_LOCK:
+        if _TOKEN_CACHE["path"] == str(path) and _TOKEN_CACHE["mtime"] == mtime:
+            return str(_TOKEN_CACHE["token"])
+    token = _sanitize_bearer_token(path.read_text(encoding="utf-8"))
+    with _TOKEN_CACHE_LOCK:
+        _TOKEN_CACHE["path"] = str(path)
+        _TOKEN_CACHE["mtime"] = mtime
+        _TOKEN_CACHE["token"] = token
+    return token
+
+
 def get_brain_api_bearer_token(environ: Mapping[str, str] | None = None) -> str:
-    """Read Omnibus/Brain API bearer token from hot-reloaded token file or environment variable."""
+    """Read Omnibus (or legacy Brain) API bearer token from hot-reloaded token file or env var."""
     env = environ if environ is not None else os.environ
-    token_file = str(env.get("OPSCRYER_OMNIBUS_API_TOKEN_FILE") or env.get("OPSCRYER_BRAIN_API_TOKEN_FILE") or "").strip()
-    if token_file:
-        path = Path(token_file)
-        if path.is_file():
-            mtime = path.stat().st_mtime
-            with _TOKEN_CACHE_LOCK:
-                if _TOKEN_CACHE["path"] == str(path) and _TOKEN_CACHE["mtime"] == mtime:
-                    return str(_TOKEN_CACHE["token"])
-            token = _sanitize_bearer_token(path.read_text(encoding="utf-8"))
-            with _TOKEN_CACHE_LOCK:
-                _TOKEN_CACHE["path"] = str(path)
-                _TOKEN_CACHE["mtime"] = mtime
-                _TOKEN_CACHE["token"] = token
-            return token
-    return _sanitize_bearer_token(
-        str(env.get("OPSCRYER_OMNIBUS_API_TOKEN") or env.get("OPSCRYER_BRAIN_API_TOKEN") or "")
-    )
+    for file_key, env_key in (
+        ("OPSCRYER_OMNIBUS_API_TOKEN_FILE", "OPSCRYER_OMNIBUS_API_TOKEN"),
+        ("OPSCRYER_BRAIN_API_TOKEN_FILE", "OPSCRYER_BRAIN_API_TOKEN"),
+    ):
+        from_file = _read_token_file(str(env.get(file_key) or "").strip())
+        if from_file is not None:
+            return from_file
+        raw_env = str(env.get(env_key) or "")
+        if raw_env.strip():
+            return _sanitize_bearer_token(raw_env)
+    return ""
 
 
 def _is_safe_delegated_header_value(raw_value: str, *, allow_spaces: bool) -> str | None:
@@ -231,15 +248,23 @@ def _is_safe_delegated_header_value(raw_value: str, *, allow_spaces: bool) -> st
 def extract_brain_delegated_headers(
     incoming_headers: Mapping[str, str] | None,
 ) -> dict[str, str]:
-    """Extract safe delegated OIDC/MLS headers to forward to Brain when authorized."""
+    """Extract safe delegated OIDC/MLS headers to forward to Omnibus/Brain when authorized."""
     if not incoming_headers:
         return {}
     lowered = {str(k).lower(): str(v) for k, v in incoming_headers.items() if v is not None}
     forwarded: dict[str, str] = {}
-    for header_name in ("x-opscryer-delegated-token", "x-forwarded-user", "x-forwarded-groups"):
+    # Resolve delegated token in priority order (Omnibus -> OpsCryer -> legacy Brain); fail closed on injection.
+    for token_header in _DELEGATED_TOKEN_HEADERS:
+        if token_header in lowered:
+            clean_tok = _is_safe_delegated_header_value(lowered[token_header], allow_spaces=False)
+            if clean_tok:
+                forwarded["x-omnibus-delegated-token"] = clean_tok
+                forwarded["x-opscryer-delegated-token"] = clean_tok
+                forwarded["x-brain-delegated-token"] = clean_tok
+            break
+    for header_name in ("x-forwarded-user", "x-forwarded-groups"):
         if header_name in lowered:
-            allow_spaces = header_name != "x-opscryer-delegated-token"
-            clean_val = _is_safe_delegated_header_value(lowered[header_name], allow_spaces=allow_spaces)
+            clean_val = _is_safe_delegated_header_value(lowered[header_name], allow_spaces=True)
             if clean_val:
                 forwarded[header_name] = clean_val
     return forwarded
@@ -277,10 +302,13 @@ def proxy_brain_json_request(
     timeout: float = 5.0,
     environ: Mapping[str, str] | None = None,
 ) -> tuple[int, dict[str, Any]]:
-    """Proxy a JSON request to the configured Brain API with SSRF & MLS response enforcement."""
+    """Proxy a JSON request to the configured Live Omnibus/Brain API with SSRF & MLS response enforcement."""
     base_url = get_brain_api_url(environ=environ)
     if not base_url:
-        return 503, {"error": "brain_not_configured", "detail": "OPSCRYER_BRAIN_API_URL is not set"}
+        return 503, {
+            "error": "brain_not_configured",
+            "detail": "OPSCRYER_OMNIBUS_API_URL (or legacy OPSCRYER_BRAIN_API_URL) is not set for Live Omnibus API access",
+        }
 
     verb = str(method or "GET").strip().upper()
     if verb not in _ALLOWED_PROXY_METHODS:

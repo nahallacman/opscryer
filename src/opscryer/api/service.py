@@ -186,14 +186,16 @@ class OpsCryerService:
 
         env = self._env()
         brain_url = get_brain_api_url(environ=env)
-        # Route default and explicit live_brain requests to the configured Brain API (failing closed in truth mode).
+        # Route default and explicit live_brain requests to the configured Live Omnibus API (failing closed in truth mode).
         if brain_url and adapter_profile in ("", "live_brain"):
             live_catalog = fetch_live_brain_catalog(incoming_headers=headers, environ=env)
             if live_catalog is not None:
                 return live_catalog
+        # Fail closed in truth mode when live_brain is requested without a configured Omnibus/Brain URL.
         if adapter_profile == "live_brain" and not brain_url and is_truth_mode_enabled(env):
             raise LiveTruthSourceUnavailableError(
-                "Live Truth Source Unreachable: OPSCRYER_BRAIN_API_URL is not configured.",
+                "Live Truth Source Unreachable: OPSCRYER_OMNIBUS_API_URL "
+                "(or legacy OPSCRYER_BRAIN_API_URL) is not configured for Live Omnibus API access.",
                 status_code=503,
                 upstream_status=0,
             )

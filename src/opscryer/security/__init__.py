@@ -42,6 +42,7 @@ from opscryer.security.host_snapshot import (
     validate_and_sanitize_host_snapshot,
 )
 from opscryer.security.mls import (
+    DEFAULT_OMNIBUS_API_URL,
     extract_node_mls,
     filter_gateway_catalog_by_mls,
     filter_gateway_json_payload_by_mls,
@@ -49,11 +50,13 @@ from opscryer.security.mls import (
     is_mls_meta_dominated,
     is_sse_chunk_permitted_by_mls,
     resolve_gateway_mls_clearance,
+    resolve_lease_request_url,
 )
 from opscryer.security.sanitizer import sanitize_live_home_telemetry_for_demo, sanitize_telemetry
 
 __all__ = [
     "ALLOWED_SECRET_REF_SCHEMES",
+    "DEFAULT_OMNIBUS_API_URL",
     "HOST_READY_MESSAGE_TYPE",
     "HOST_SNAPSHOT_CONTRACT_VERSION",
     "HOST_SNAPSHOT_MESSAGE_TYPE",
@@ -84,6 +87,7 @@ __all__ = [
     "preserve_opaque_refs_across_telemetry_sanitize",
     "resolve_allowed_frame_ancestors",
     "resolve_gateway_mls_clearance",
+    "resolve_lease_request_url",
     "sanitize_and_validate_graph_payload",
     "sanitize_live_home_telemetry_for_demo",
     "sanitize_rfc3986_url",

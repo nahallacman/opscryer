@@ -122,7 +122,10 @@ class TestSecurityAndMLS(unittest.TestCase):
         self.assertNotIn("secret-opaque-node", ids)
         self.assertNotIn("malformed-mls-node", ids)
         self.assertNotIn("secret-stub-node", ids)
-        self.assertTrue(any(n.get("redacted") for n in filtered["nodes"]))
+        redacted_stubs = [n for n in filtered["nodes"] if n.get("redacted")]
+        self.assertTrue(redacted_stubs)
+        self.assertEqual(redacted_stubs[0]["primary_url"], "http://127.0.0.1:8091/request-lease")
+        self.assertNotIn(":8089", redacted_stubs[0]["primary_url"])
         # Zero existence oracle for OPAQUE nodes: stripped_opaque_count must be omitted.
         self.assertNotIn("stripped_opaque_count", filtered.get("security_posture", {}))
 

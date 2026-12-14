@@ -24,6 +24,8 @@ class _MockBrainHandler(BaseHTTPRequestHandler):
 
     received_auth: list[str] = []
     received_delegated: list[str] = []
+    received_omnibus_delegated: list[str] = []
+    received_brain_delegated: list[str] = []
 
     def log_message(self, format: str, *args: object) -> None:  # pragma: no cover - silence test logs
         return None
@@ -31,6 +33,8 @@ class _MockBrainHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         self.__class__.received_auth.append(self.headers.get("Authorization", ""))
         self.__class__.received_delegated.append(self.headers.get("X-OpsCryer-Delegated-Token", ""))
+        self.__class__.received_omnibus_delegated.append(self.headers.get("X-Omnibus-Delegated-Token", ""))
+        self.__class__.received_brain_delegated.append(self.headers.get("X-Brain-Delegated-Token", ""))
         if self.path == "/healthz":
             body = {"status": "ok", "service": "mock-brain"}
         elif self.path == "/api/v1/graph/catalog":
@@ -76,6 +80,8 @@ class TestApiAndBrainProxyIntegration(unittest.TestCase):
         reset_event_buffer()
         _MockBrainHandler.received_auth.clear()
         _MockBrainHandler.received_delegated.clear()
+        _MockBrainHandler.received_omnibus_delegated.clear()
+        _MockBrainHandler.received_brain_delegated.clear()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockBrainHandler)
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -108,6 +114,8 @@ class TestApiAndBrainProxyIntegration(unittest.TestCase):
             self.assertNotIn("brain-secret-node", node_ids)
             self.assertEqual(_MockBrainHandler.received_auth[-1], "Bearer rotated-service-token")
             self.assertEqual(_MockBrainHandler.received_delegated[-1], "user-oidc-tok")
+            self.assertEqual(_MockBrainHandler.received_omnibus_delegated[-1], "user-oidc-tok")
+            self.assertEqual(_MockBrainHandler.received_brain_delegated[-1], "user-oidc-tok")
 
             svc = OpsCryerService(environ=env)
             brain_st = svc.brain_status()
