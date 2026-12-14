@@ -166,6 +166,101 @@ class KnowledgeGraphEngine:
         children = [self._by_id[cid] for cid in node.get("drilldown_children", []) if cid in self._by_id]
         return deepcopy({"schema_version": CONTRACT_VERSION, "node": node, "children": children})
 
+    def neighborhood(
+        self,
+        node_id: str,
+        *,
+        depth: int = 2,
+        direction: str = "both",
+        relation: str = "",
+    ) -> dict[str, Any]:
+        """Compute a bounded N-hop BFS neighborhood (inbound & outbound) over edges and containment."""
+        if not isinstance(node_id, str) or node_id not in self._by_id:
+            raise KeyError("unknown node")
+        clamped_depth = max(1, min(4, int(depth or 2)))
+        norm_dir = str(direction or "both").strip().lower()
+        if norm_dir not in {"both", "inbound", "outbound"}:
+            raise ValueError("direction must be 'both', 'inbound', or 'outbound'")
+        rel_filter = str(relation or "").strip().lower()
+
+        # Combine explicit edges with structural drilldown_children containment links.
+        all_edges: list[dict[str, Any]] = []
+        seen: set[tuple[str, str, str]] = set()
+        for e in self._catalog.get("edges", []):
+            src, dst = str(e.get("source") or ""), str(e.get("target") or "")
+            rel = str(e.get("relation") or "links_to")
+            if src in self._by_id and dst in self._by_id and (src, dst, rel) not in seen:
+                seen.add((src, dst, rel))
+                all_edges.append({"source": src, "target": dst, "relation": rel})
+        for nid, node in self._by_id.items():
+            for cid in node.get("drilldown_children", []):
+                if cid in self._by_id and (nid, cid, "contains") not in seen:
+                    seen.add((nid, cid, "contains"))
+                    all_edges.append({"source": nid, "target": cid, "relation": "contains"})
+
+        out_adj: dict[str, list[dict[str, Any]]] = {}
+        in_adj: dict[str, list[dict[str, Any]]] = {}
+        for e in all_edges:
+            if rel_filter and e["relation"].lower() != rel_filter:
+                continue
+            out_adj.setdefault(e["source"], []).append(e)
+            in_adj.setdefault(e["target"], []).append(e)
+
+        def _bfs_dir(start: str, adj: dict[str, list[dict[str, Any]]], key: str) -> list[dict[str, Any]]:
+            visited: dict[str, int] = {start: 0}
+            rel_by_node: dict[str, list[str]] = {}
+            q: deque[tuple[str, int]] = deque([(start, 0)])
+            while q:
+                cur, dist = q.popleft()
+                if dist >= clamped_depth:
+                    continue
+                for e in adj.get(cur, ()):
+                    nxt = e[key]
+                    if nxt == start:
+                        continue
+                    rel_by_node.setdefault(nxt, [])
+                    if e["relation"] not in rel_by_node[nxt]:
+                        rel_by_node[nxt].append(e["relation"])
+                    if nxt not in visited:
+                        visited[nxt] = dist + 1
+                        q.append((nxt, dist + 1))
+            items = [
+                {"hop": hop, "relations": rel_by_node.get(nid, []), "node": deepcopy(self._by_id[nid])}
+                for nid, hop in visited.items()
+                if hop > 0
+            ]
+            items.sort(key=lambda item: (item["hop"], str(item["node"]["id"])))
+            return items
+
+        inbound = _bfs_dir(node_id, in_adj, "source") if norm_dir in {"both", "inbound"} else []
+        outbound = _bfs_dir(node_id, out_adj, "target") if norm_dir in {"both", "outbound"} else []
+
+        sub_ids = {node_id} | {i["node"]["id"] for i in inbound} | {o["node"]["id"] for o in outbound}
+        sub_edges = [
+            e for e in all_edges
+            if (not rel_filter or e["relation"].lower() == rel_filter)
+            and e["source"] in sub_ids
+            and e["target"] in sub_ids
+        ]
+        rel_counts: dict[str, int] = {}
+        for e in sub_edges:
+            rel_counts[e["relation"]] = rel_counts.get(e["relation"], 0) + 1
+
+        return deepcopy({
+            "schema_version": CONTRACT_VERSION,
+            "focus": self._by_id[node_id],
+            "depth": clamped_depth,
+            "direction": norm_dir,
+            "relation_filter": rel_filter,
+            "inbound": inbound,
+            "outbound": outbound,
+            "nodes": [self._by_id[nid] for nid in sorted(sub_ids)],
+            "edges": sub_edges,
+            "node_count": len(sub_ids),
+            "edge_count": len(sub_edges),
+            "relation_counts": dict(sorted(rel_counts.items())),
+        })
+
     def shortest_path(self, source_id: str, target_id: str) -> dict[str, Any]:
         """Find a minimum-hop undirected BFS path over explicit edges and containment links."""
         if not isinstance(source_id, str) or not isinstance(target_id, str):

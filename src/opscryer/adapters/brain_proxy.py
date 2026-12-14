@@ -96,18 +96,18 @@ def validate_upstream_url(url: str) -> str:
 
 
 def get_brain_api_url(environ: Mapping[str, str] | None = None) -> str:
-    """Resolve configured Brain API base URL, validating it if present."""
+    """Resolve configured Omnibus/Brain API base URL, validating it if present."""
     env = environ if environ is not None else os.environ
-    raw = str(env.get("OPSCRYER_BRAIN_API_URL") or "").strip()
+    raw = str(env.get("OPSCRYER_OMNIBUS_API_URL") or env.get("OPSCRYER_BRAIN_API_URL") or "").strip()
     if not raw:
         return ""
     return validate_upstream_url(raw)
 
 
 def get_brain_api_bearer_token(environ: Mapping[str, str] | None = None) -> str:
-    """Read Brain API bearer token from hot-reloaded token file or environment variable."""
+    """Read Omnibus/Brain API bearer token from hot-reloaded token file or environment variable."""
     env = environ if environ is not None else os.environ
-    token_file = str(env.get("OPSCRYER_BRAIN_API_TOKEN_FILE") or "").strip()
+    token_file = str(env.get("OPSCRYER_OMNIBUS_API_TOKEN_FILE") or env.get("OPSCRYER_BRAIN_API_TOKEN_FILE") or "").strip()
     if token_file:
         path = Path(token_file)
         if path.is_file():
@@ -121,7 +121,7 @@ def get_brain_api_bearer_token(environ: Mapping[str, str] | None = None) -> str:
                 _TOKEN_CACHE["mtime"] = mtime
                 _TOKEN_CACHE["token"] = token
             return token
-    return str(env.get("OPSCRYER_BRAIN_API_TOKEN") or "").strip()
+    return str(env.get("OPSCRYER_OMNIBUS_API_TOKEN") or env.get("OPSCRYER_BRAIN_API_TOKEN") or "").strip()
 
 
 def extract_brain_delegated_headers(

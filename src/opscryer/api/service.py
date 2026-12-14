@@ -79,6 +79,7 @@ CORE_GET_ROUTES: tuple[str, ...] = (
     "/api/v1/graph/catalog",
     "/api/v1/graph/sources",
     "/api/v1/graph/drilldown",
+    "/api/v1/graph/neighborhood",
     "/api/v1/graph/shortest-path",
     "/api/v1/graph/search",
     "/api/v1/graph/delta",
@@ -288,42 +289,32 @@ class OpsCryerService:
             "brain_connected": bool(get_brain_api_url(environ=self._env())),
         }
 
-    def graph_drilldown(
-        self,
-        node_id: str,
-        *,
-        adapter_profile: str = "",
-        headers: Mapping[str, str] | None = None,
-    ) -> tuple[int, dict[str, Any]]:
-        catalog = self.get_filtered_catalog(adapter_profile=adapter_profile, headers=headers)
-        engine = KnowledgeGraphEngine(catalog, allow_empty=True)
+    def graph_drilldown(self, node_id: str, *, adapter_profile: str = "", headers: Mapping[str, str] | None = None) -> tuple[int, dict[str, Any]]:
+        engine = KnowledgeGraphEngine(self.get_filtered_catalog(adapter_profile=adapter_profile, headers=headers), allow_empty=True)
         try:
             return 200, engine.drilldown(node_id)
         except KeyError:
             return 404, {"error": "node_not_found", "node_id": node_id}
 
-    def graph_shortest_path(
-        self,
-        source: str,
-        target: str,
-        *,
-        adapter_profile: str = "",
-        headers: Mapping[str, str] | None = None,
+    def graph_neighborhood(
+        self, node_id: str, *, depth: int = 2, direction: str = "both", relation: str = "",
+        adapter_profile: str = "", headers: Mapping[str, str] | None = None,
     ) -> tuple[int, dict[str, Any]]:
+        engine = KnowledgeGraphEngine(self.get_filtered_catalog(adapter_profile=adapter_profile, headers=headers), allow_empty=True)
+        try:
+            return 200, engine.neighborhood(node_id, depth=depth, direction=direction, relation=relation)
+        except KeyError:
+            return 404, {"error": "node_not_found", "node_id": node_id}
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
+
+    def graph_shortest_path(self, source: str, target: str, *, adapter_profile: str = "", headers: Mapping[str, str] | None = None) -> tuple[int, dict[str, Any]]:
         if not source or not target:
             return 400, {"error": "source_and_target_required"}
-        catalog = self.get_filtered_catalog(adapter_profile=adapter_profile, headers=headers)
-        engine = KnowledgeGraphEngine(catalog, allow_empty=True)
+        engine = KnowledgeGraphEngine(self.get_filtered_catalog(adapter_profile=adapter_profile, headers=headers), allow_empty=True)
         return 200, engine.shortest_path(source, target)
 
-    def graph_search(
-        self,
-        query: str,
-        *,
-        limit: int = 20,
-        adapter_profile: str = "",
-        headers: Mapping[str, str] | None = None,
-    ) -> tuple[int, dict[str, Any]]:
+    def graph_search(self, query: str, *, limit: int = 20, adapter_profile: str = "", headers: Mapping[str, str] | None = None) -> tuple[int, dict[str, Any]]:
         catalog = self.get_filtered_catalog(adapter_profile=adapter_profile, headers=headers)
         airlock = evaluate_code_search_airlock(query, catalog)
         if airlock.get("reason") == "secret_hunting_blocked":

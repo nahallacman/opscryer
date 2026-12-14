@@ -168,7 +168,9 @@ class PluggableUIHost:
         explicit_origins = [tok for tok in frame_ancestors if tok not in ("'none'", "'self'")]
         explicit_hosts = sorted(parse_allowed_host_origins(env.get("OPSCRYER_ALLOWED_HOST_ORIGINS", "")))
         merged_hosts = sorted(set(explicit_origins) | set(explicit_hosts))
-        brain_configured = bool(str(env.get("OPSCRYER_BRAIN_API_URL") or "").strip())
+        brain_configured = bool(
+            str(env.get("OPSCRYER_OMNIBUS_API_URL") or env.get("OPSCRYER_BRAIN_API_URL") or "").strip()
+        )
         truth_mode = str(env.get("OPSCRYER_TRUTH_MODE") or "").strip().lower() in {"1", "true", "yes", "on"}
         explicit_profile = str(env.get("OPSCRYER_ADAPTER_PROFILE") or "").strip()
         default_profile = explicit_profile or ("live_brain" if brain_configured else "mock_dev")

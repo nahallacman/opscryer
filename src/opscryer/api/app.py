@@ -146,6 +146,7 @@ def create_app(
     @app.get("/", include_in_schema=False)
     @app.get("/world-map", include_in_schema=False)
     @app.get("/map-2d", include_in_schema=False)
+    @app.get("/explore", include_in_schema=False)
     def ui_entrypoint() -> Response:
         return _serve_ui_asset("index.html")
 
@@ -184,6 +185,25 @@ def create_app(
     @app.get("/api/v1/graph/drilldown")
     def graph_drilldown(request: Request, node_id: str = Query(...), adapter: str = "") -> JSONResponse:
         code, body = svc.graph_drilldown(node_id, adapter_profile=adapter, headers=dict(request.headers))
+        return JSONResponse(body, status_code=code)
+
+    @app.get("/api/v1/graph/neighborhood")
+    def graph_neighborhood(
+        request: Request,
+        node_id: str = Query(...),
+        depth: int = 2,
+        direction: str = "both",
+        relation: str = "",
+        adapter: str = "",
+    ) -> JSONResponse:
+        code, body = svc.graph_neighborhood(
+            node_id,
+            depth=depth,
+            direction=direction,
+            relation=relation,
+            adapter_profile=adapter,
+            headers=dict(request.headers),
+        )
         return JSONResponse(body, status_code=code)
 
     @app.get("/api/v1/graph/shortest-path")

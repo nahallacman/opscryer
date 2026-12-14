@@ -11,6 +11,7 @@ import {
   fetchWorkspaceConfig,
   fetchWorldMap2d,
   fetchWorldMap3d,
+  findShortestPath,
   openEventsStream,
   triggerBrainRefresh,
 } from "./api.js";
@@ -27,11 +28,13 @@ import {
 import { renderLayerBoxes } from "./layer_boxes.js";
 import { renderLocalLinks } from "./local_links.js";
 import { initNodeStudio } from "./node_studio.js";
-import { notify, state, subscribe } from "./state.js";
+import { notify, selectNode, state, subscribe } from "./state.js";
 import { initWorkspaceDialog } from "./workspace.js";
 import {
   adjustWorldMapZoom,
+  focusNodeOnCanvas,
   initWorldMapInteractions,
+  renderMinimapPreview,
   renderWorldMap,
   resetWorldMapCamera,
 } from "./world_map_canvas.js";
@@ -66,30 +69,119 @@ function syncSpatialModeSelect() {
   );
 }
 
-function setViewMode(nextMode) {
-  state.viewMode = nextMode;
-  const viewSelect = document.getElementById("view-mode-select");
-  if (viewSelect) viewSelect.value = nextMode;
+const VALID_VIEWS = new Set(["world_map_2d", "world_map_3d", "layer_boxes", "local_links"]);
+let shortcutsWired = false;
 
-  const isMap = nextMode === "world_map_2d" || nextMode === "world_map_3d";
+function isEditableElement(el) {
+  if (!el) return false;
+  const tag = String(el.tagName || "").toUpperCase();
+  // Ignore global shortcuts while typing inside form controls or contenteditable regions.
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
+}
+
+function initKeyboardShortcuts() {
+  if (shortcutsWired) return;
+  shortcutsWired = true;
+  window.addEventListener("keydown", (ev) => {
+    // Allow open modal <dialog> controls to handle Escape and typing unimpeded.
+    if (document.querySelector("dialog[open]")) return;
+
+    const active = document.activeElement;
+    const inEditable = isEditableElement(active);
+
+    if (ev.key === "Escape") {
+      const treeFilter = document.getElementById("dataset-tree-filter");
+      const resultsBar = document.getElementById("finder-results-bar");
+      if (inEditable) {
+        if (active === treeFilter && treeFilter.value) {
+          treeFilter.value = "";
+          treeFilter.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        if (active?.id === "fast-finder-input" && resultsBar) {
+          resultsBar.replaceChildren();
+          state.searchHits = [];
+        }
+        if (typeof active.blur === "function") {
+          active.blur();
+        }
+        return;
+      }
+      if (treeFilter && treeFilter.value) {
+        treeFilter.value = "";
+        treeFilter.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      if (resultsBar && resultsBar.childNodes.length > 0) {
+        resultsBar.replaceChildren();
+        state.searchHits = [];
+      }
+      return;
+    }
+
+    // Skip single-key shortcuts when a form control is focused or modifier keys are held.
+    if (inEditable || ev.ctrlKey || ev.metaKey || ev.altKey) {
+      return;
+    }
+
+    if (ev.key === "/") {
+      const finderInput = document.getElementById("fast-finder-input");
+      if (finderInput) {
+        ev.preventDefault();
+        finderInput.focus();
+        if (typeof finderInput.select === "function") {
+          finderInput.select();
+        }
+      }
+      return;
+    }
+
+    // In 3-Column Links mode, digits 1-4 switch multi-hop exploration depth directly.
+    if (state.viewMode === "local_links" && (ev.key === "1" || ev.key === "2" || ev.key === "3" || ev.key === "4")) {
+      state.linkDepth = Number(ev.key);
+      notify("links");
+    }
+  });
+}
+
+function syncDeepLinkUrl() {
+  if (!window.history?.replaceState) return;
+  const params = new URLSearchParams(window.location.search);
+  if (state.selectedNodeId) params.set("node", state.selectedNodeId);
+  else params.delete("node");
+  params.set("view", state.viewMode);
+  params.set("depth", String(state.linkDepth || 2));
+  if (state.linkRelationFilter) params.set("relation", state.linkRelationFilter);
+  else params.delete("relation");
+  const nextUrl = `${window.location.pathname}?${params.toString()}`;
+  window.history.replaceState(null, "", nextUrl);
+}
+
+function setViewMode(nextMode) {
+  state.viewMode = VALID_VIEWS.has(nextMode) ? nextMode : "world_map_2d";
+  const viewSelect = document.getElementById("view-mode-select");
+  if (viewSelect) viewSelect.value = state.viewMode;
+
+  const isMap = state.viewMode === "world_map_2d" || state.viewMode === "world_map_3d";
   document.getElementById("view-world-map")?.classList.toggle("is-hidden", !isMap);
-  document.getElementById("view-layer-boxes")?.classList.toggle("is-hidden", nextMode !== "layer_boxes");
-  document.getElementById("view-local-links")?.classList.toggle("is-hidden", nextMode !== "local_links");
+  document.getElementById("view-layer-boxes")?.classList.toggle("is-hidden", state.viewMode !== "layer_boxes");
+  document.getElementById("view-local-links")?.classList.toggle("is-hidden", state.viewMode !== "local_links");
   syncSpatialModeSelect();
   renderAllViews();
+  syncDeepLinkUrl();
 }
 
 function renderAllViews() {
   renderStatusBanners();
   renderLevelsRibbon();
   renderDatasetTree();
-  renderTacticalDrawer();
+  renderTacticalDrawer({ setView: setViewMode });
   if (state.viewMode === "world_map_2d" || state.viewMode === "world_map_3d") {
     renderWorldMap();
   } else if (state.viewMode === "layer_boxes") {
     renderLayerBoxes();
+    renderMinimapPreview();
   } else if (state.viewMode === "local_links") {
-    renderLocalLinks();
+    renderLocalLinks({ setView: setViewMode });
+    renderMinimapPreview();
   }
 }
 
@@ -145,8 +237,9 @@ async function bootstrapApp() {
     }
   });
   initWorkspaceDialog(workspaceCfg);
-  initWorldMapInteractions();
+  initWorldMapInteractions({ setView: setViewMode });
   initHudForms();
+  initKeyboardShortcuts();
   initNodeStudio(() => loadOperationalData());
 
   renderCommandCard({
@@ -157,13 +250,36 @@ async function bootstrapApp() {
     },
   });
 
-  if (window.location.pathname === "/world-map") {
+  const qsView = (qs.get("view") || "").trim().toLowerCase();
+  const qsNode = (qs.get("node") || "").trim();
+  const qsDepth = Number(qs.get("depth") || 2);
+  const qsRelation = (qs.get("relation") || "").trim();
+  const qsQuery = (qs.get("q") || "").trim();
+  const qsPathTo = (qs.get("path_to") || "").trim();
+
+  if (Number.isFinite(qsDepth) && qsDepth >= 1 && qsDepth <= 4) {
+    state.linkDepth = Math.trunc(qsDepth);
+  }
+  if (qsRelation) {
+    state.linkRelationFilter = qsRelation;
+  }
+
+  if (VALID_VIEWS.has(qsView)) {
+    state.viewMode = qsView;
+  } else if (window.location.pathname === "/explore" || qsNode) {
+    state.viewMode = "local_links";
+  } else if (window.location.pathname === "/world-map") {
     state.viewMode = "world_map_3d";
   } else if (window.location.pathname === "/map-2d") {
     state.viewMode = "world_map_2d";
   }
 
-  subscribe(() => renderAllViews());
+  subscribe((_st, topic) => {
+    renderAllViews();
+    if (topic === "selection" || topic === "links") {
+      syncDeepLinkUrl();
+    }
+  });
 
   document.getElementById("adapter-select")?.addEventListener("change", (ev) => {
     state.adapter = ev.target.value;
@@ -202,6 +318,44 @@ async function bootstrapApp() {
 
   setViewMode(state.viewMode);
   await loadOperationalData();
+
+  // Apply deep-link focus (?node= or ?q=) and optional ?path_to= trace after initial catalog hydration.
+  const catalogNodes = Array.isArray(state.catalog?.nodes) ? state.catalog.nodes : [];
+  let initialNodeId = "";
+  if (qsNode && catalogNodes.some((n) => n.id === qsNode)) {
+    initialNodeId = qsNode;
+  } else if (qsNode) {
+    const low = qsNode.toLowerCase();
+    const fuzzy = catalogNodes.find((n) => `${n.id} ${n.label || ""}`.toLowerCase().includes(low));
+    if (fuzzy) initialNodeId = fuzzy.id;
+  } else if (qsQuery) {
+    const low = qsQuery.toLowerCase();
+    const hit = catalogNodes.find((n) => `${n.id} ${n.label || ""} ${n.summary || ""}`.toLowerCase().includes(low));
+    if (hit) initialNodeId = hit.id;
+  }
+  if (initialNodeId) {
+    selectNode(initialNodeId);
+    if (state.viewMode === "world_map_2d" || state.viewMode === "world_map_3d") {
+      focusNodeOnCanvas(initialNodeId);
+    }
+    if (qsPathTo) {
+      const srcEl = document.getElementById("path-source-input");
+      const dstEl = document.getElementById("path-target-input");
+      const outEl = document.getElementById("path-finder-output");
+      if (srcEl) srcEl.value = initialNodeId;
+      if (dstEl) dstEl.value = qsPathTo;
+      try {
+        const res = await findShortestPath(initialNodeId, qsPathTo, state.adapter);
+        if (outEl) {
+          outEl.textContent = res.path_found
+            ? `Hops: ${res.hop_count}\n${res.ascii_lineage}`
+            : "No path found between specified nodes.";
+        }
+      } catch (err) {
+        if (outEl) outEl.textContent = `Error: ${err.message}`;
+      }
+    }
+  }
 
   openEventsStream(
     () => loadOperationalData(),
