@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Supports optional offline wheelhouses via:
 #   --build-arg PIP_FIND_LINKS=/wheels --build-arg PIP_NO_INDEX=1
-FROM python:3.12-slim
+ARG PYTHON_BASE_IMAGE=python:3.12-slim
+FROM ${PYTHON_BASE_IMAGE}
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -30,7 +31,7 @@ RUN umask 022 \
          PIP_FIND_LINKS="${FIND_LINKS}" pip install --no-cache-dir --find-links "${FIND_LINKS}" -r requirements.txt \
          && PIP_FIND_LINKS="${FIND_LINKS}" pip install --no-cache-dir --find-links "${FIND_LINKS}" --no-deps .; \
        fi \
-    && chmod -R a+rX /usr/local/lib/python3.12/site-packages /usr/local/bin \
+    && chmod -R a+rX /usr/local/lib/python*/site-packages /usr/local/bin \
     && rm -rf /tmp/wheelhouse /app/build \
     && useradd --uid 10001 --create-home --shell /usr/sbin/nologin opscryer \
     && chown -R opscryer:opscryer /app
