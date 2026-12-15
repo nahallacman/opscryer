@@ -139,8 +139,12 @@ def evaluate_code_search_airlock(query: Any, catalog: dict[str, Any] | None = No
     if not _MANIFEST_QUERY.search(normalized) and not _matches_configured_extra_terms(normalized):
         return result
 
-    engine = KnowledgeGraphEngine(catalog)
-    node_ids = {node["id"] for node in engine.catalog()["nodes"]}
+    engine = KnowledgeGraphEngine(catalog, allow_empty=True)
+    nodes = engine.catalog()["nodes"]
+    if not nodes:
+        result.update(status_code=200, airlock_blocked=False, reason="empty_catalog")
+        return result
+    node_ids = {node["id"] for node in nodes}
     root_id = "root-company" if "root-company" in node_ids else ("cluster-home" if "cluster-home" in node_ids else None)
     if root_id is None:
         result["reason"] = "escalation_root_missing"

@@ -231,10 +231,21 @@ async function bootstrapApp() {
   if (adapterSel) adapterSel.value = state.adapter;
 
   initHostBridge(bootstrap, (snapshot) => {
-    if (snapshot && Array.isArray(snapshot.nodes)) {
-      state.catalog = snapshot;
-      notify("catalog");
+    // Accept only validated plain catalog snapshots with an array of nodes.
+    if (
+      !snapshot
+      || typeof snapshot !== "object"
+      || Array.isArray(snapshot)
+      || !Array.isArray(snapshot.nodes)
+    ) {
+      return;
     }
+    const safeEdges = Array.isArray(snapshot.edges) ? snapshot.edges : [];
+    state.catalog = { ...snapshot, nodes: snapshot.nodes, edges: safeEdges };
+    if (state.selectedNodeId && !snapshot.nodes.some((n) => n && n.id === state.selectedNodeId)) {
+      state.selectedNodeId = null;
+    }
+    notify("catalog");
   });
   initWorkspaceDialog(workspaceCfg);
   initWorldMapInteractions({ setView: setViewMode });
