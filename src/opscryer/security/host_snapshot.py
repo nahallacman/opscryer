@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+import ipaddress
 import json
 import re
 from typing import Any
@@ -22,6 +23,10 @@ MAX_TIMESTAMP_LENGTH = 64
 MAX_PROVIDER_KEY_LENGTH = 64
 
 _PROVIDER_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_VALID_ORIGIN_HOSTNAME_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
+_FORBIDDEN_ORIGIN_CHARS = frozenset({";", "'", '"', "`", "\\", "%", ",", "*", "@"})
 _CAMEL_BOUNDARY_1 = re.compile(r"([a-z0-9])([A-Z])")
 _CAMEL_BOUNDARY_2 = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
@@ -74,13 +79,11 @@ def normalize_origin(raw_origin: str) -> str | None:
     if not isinstance(raw_origin, str):
         return None
     candidate = raw_origin.strip()
+    # Reject null, non-ASCII/control bytes, whitespace, or CSP/origin metacharacters upfront.
     if (
         not candidate
         or candidate.lower() == "null"
-        or "*" in candidate
-        or "@" in candidate
-        or any(ch.isspace() for ch in candidate)
-        or _has_control_chars(candidate)
+        or any(ch in _FORBIDDEN_ORIGIN_CHARS or ch.isspace() or ord(ch) < 32 or ord(ch) >= 127 for ch in candidate)
     ):
         return None
     try:
@@ -88,7 +91,10 @@ def normalize_origin(raw_origin: str) -> str | None:
         port = parsed.port
     except ValueError:
         return None
+    if port is not None and not (1 <= port <= 65535):
+        return None
     scheme = parsed.scheme.lower()
+    # Accept only bare HTTP(S) origins without credentials, subpaths, query strings, or fragments.
     if (
         scheme not in {"http", "https"}
         or not parsed.hostname
@@ -100,9 +106,13 @@ def normalize_origin(raw_origin: str) -> str | None:
         or parsed.fragment
     ):
         return None
-    host = parsed.hostname.lower()
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
+    host = parsed.hostname.lower().strip("[]")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        host = f"[{ip_obj}]" if isinstance(ip_obj, ipaddress.IPv6Address) else str(ip_obj)
+    except ValueError:
+        if len(host) > 253 or not _VALID_ORIGIN_HOSTNAME_RE.fullmatch(host):
+            return None
     default_port = 80 if scheme == "http" else 443
     return f"{scheme}://{host}" if (port is None or port == default_port) else f"{scheme}://{host}:{port}"
 

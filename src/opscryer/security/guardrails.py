@@ -50,10 +50,36 @@ _AWS_KEY_RE = re.compile(r"(?<![A-Za-z0-9])" + "AK" + "IA" + r"[0-9A-Z]{16}(?![A
 _PEM_KEY_RE = re.compile(r"-----" + "BEGIN " + r"(?:[A-Z0-9 ]+ )?" + "PRIVATE " + r"KEY-----")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
 _BEARER_LITERAL_RE = re.compile(r"\bBearer\s+([^\s,;\"']+)", re.IGNORECASE)
+_BASIC_AUTH_LITERAL_RE = re.compile(r"\bAuthorization\s*:\s*Basic\s+([^\s,;\"']+)", re.IGNORECASE)
 _SECRET_ASSIGNMENT_RE = re.compile(
-    r"\b(?:password|passwd|client_secret|api_key|access_token|private_key|secret)\b"
+    r"\b(?:password|passwd|passphrase|client_secret|api_key|apikey|access_token|"
+    r"refresh_token|bearer_token|oauth_token|id_token|token|private_key|privkey|"
+    r"secret|kubeconfig)\b"
     r"\s*[:=]\s*[\"']?([^\s,;\"']+)[\"']?",
     re.IGNORECASE,
+)
+_DANGEROUS_URL_SCHEMES = frozenset({"javascript", "vbscript", "data"})
+_CAMEL_BOUNDARY_1 = re.compile(r"([a-z0-9])([A-Z])")
+_CAMEL_BOUNDARY_2 = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_COMPOUND_SECRET_WORDS = frozenset(
+    {
+        "password", "passwords", "passwd", "passphrase", "pwd", "secret", "secrets",
+        "privkey", "privatekey", "privatekeys", "apikey", "apikeys",
+        "kubeconfig", "credential", "credentials", "cookie", "cookies",
+    }
+)
+_COMPOUND_SECRET_PAIRS = frozenset(
+    {
+        ("api", "key"), ("api", "keys"), ("private", "key"), ("private", "keys"),
+        ("access", "key"), ("access", "keys"), ("secret", "key"), ("secret", "keys"),
+        ("signing", "key"), ("encryption", "key"), ("master", "key"), ("session", "key"),
+        ("ssh", "key"), ("tls", "key"), ("ssl", "key"), ("auth", "token"),
+        ("access", "token"), ("refresh", "token"), ("bearer", "token"), ("session", "token"),
+        ("oauth", "token"), ("csrf", "token"), ("private", "token"), ("id", "token"),
+        ("bootstrap", "token"), ("api", "token"), ("gitlab", "token"), ("github", "token"),
+        ("service", "token"), ("account", "token"), ("webhook", "token"), ("client", "secret"),
+    }
 )
 _EMBEDDED_URI_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>]+")
 _SCP_CREDENTIAL_RE = re.compile(
@@ -82,6 +108,23 @@ _URL_KEYS = frozenset(
 _URL_COLLECTION_KEYS = frozenset({"urls", "control_plane_urls", "remote_urls"})
 
 
+def _is_secret_field_key(key: str, *, strict_token_key: bool = True) -> bool:
+    """Detect exact or camelCase/delimiter-split secret field names without flagging token counters."""
+    key_lower = key.strip().lower()
+    if key_lower in _STRICT_SECRET_KEYS:
+        return True
+    if strict_token_key and key_lower in _TOKEN_SECRET_KEYS:
+        return True
+    step1 = _CAMEL_BOUNDARY_2.sub(r"\1_\2", key.strip())
+    step2 = _CAMEL_BOUNDARY_1.sub(r"\1_\2", step1)
+    words = tuple(part for part in _NON_ALNUM_RE.sub("_", step2.lower()).split("_") if part)
+    if not words:
+        return False
+    if any(word in _COMPOUND_SECRET_WORDS for word in words):
+        return True
+    return any((words[idx], words[idx + 1]) in _COMPOUND_SECRET_PAIRS for idx in range(len(words) - 1))
+
+
 def contains_raw_secret_literal(text: str) -> bool:
     """Return True if ``text`` embeds a known raw credential token, key block, or assignment."""
     if not isinstance(text, str) or not text or text == REDACTED_MARKER:
@@ -93,7 +136,7 @@ def contains_raw_secret_literal(text: str) -> bool:
         or _JWT_RE.search(text) is not None
     ):
         return True
-    for pattern in (_BEARER_LITERAL_RE, _SECRET_ASSIGNMENT_RE):
+    for pattern in (_BEARER_LITERAL_RE, _BASIC_AUTH_LITERAL_RE, _SECRET_ASSIGNMENT_RE):
         for match in pattern.finditer(text):
             cand = match.group(1)
             if cand != REDACTED_MARKER and not is_allowed_opaque_secret_ref(cand):
@@ -149,13 +192,26 @@ def _validate_hostport(hostport: str) -> None:
 
 
 def sanitize_rfc3986_url(url: str) -> str:
-    """Strip RFC-3986 ``userinfo@`` credentials from a remote URL while validating opaque refs."""
+    """Strip RFC-3986 ``userinfo@`` credentials from a remote URL while blocking dangerous schemes."""
     if not isinstance(url, str):
         raise TypeError("URL must be a string")
     if not url:
         return url
     stripped = url.strip()
     lowered = stripped.lower()
+    if ":" in stripped:
+        try:
+            parsed_scheme = urlsplit(stripped).scheme.lower()
+        except ValueError:
+            parsed_scheme = ""
+        head = stripped.split(":", 1)[0]
+        # Catch whitespace/control-obfuscated schemes (e.g. "java\tscript:") when not a path or SCP remote.
+        if not parsed_scheme and not stripped.startswith("/") and "@" not in head:
+            collapsed = "".join(ch for ch in head.lower() if not ch.isspace() and ord(ch) >= 32)
+            if collapsed in _DANGEROUS_URL_SCHEMES:
+                parsed_scheme = collapsed
+        if parsed_scheme in _DANGEROUS_URL_SCHEMES:
+            raise SecretHygieneError(f"Dangerous URL scheme '{parsed_scheme}:' is forbidden")
     for scheme_name in _OPAQUE_SECRET_SCHEME_NAMES:
         if lowered.startswith(f"{scheme_name}://"):
             return validate_secret_ref(stripped, field_name="url")
@@ -210,6 +266,8 @@ def has_rfc3986_url_credentials(text: str) -> bool:
         return sanitize_text_rfc3986_urls(text) != text
     except UrlCredentialLeakError:
         return True
+    except SecretHygieneError:
+        return False
 
 
 def _validate_ref_collection(value: Any, *, field_name: str) -> Any:
@@ -243,8 +301,7 @@ def sanitize_and_validate_graph_payload(
                 out[clean_key] = None if raw_val is None else _validate_ref_collection(raw_val, field_name=clean_key)
                 continue
             is_secret_field = (
-                key_lower in _STRICT_SECRET_KEYS
-                or (strict_token_key and key_lower in _TOKEN_SECRET_KEYS)
+                _is_secret_field_key(clean_key, strict_token_key=strict_token_key)
                 or (is_k8s_secret and clean_key in {"data", "stringData"})
             )
             if is_secret_field:
@@ -355,7 +412,9 @@ def preserve_opaque_refs_across_telemetry_sanitize(payload: Any, sanitizer_fn: A
                     else:
                         raise SecretHygieneError(f"Field '{clean_k}' must be a list or mapping of opaque secret refs")
                     continue
-                if k_low in _STRICT_SECRET_KEYS or (is_k8s_secret and clean_k in {"data", "stringData"}):
+                if _is_secret_field_key(clean_k, strict_token_key=False) or (
+                    is_k8s_secret and clean_k in {"data", "stringData"}
+                ):
                     if v == REDACTED_MARKER:
                         prepared[clean_k] = REDACTED_MARKER
                         continue

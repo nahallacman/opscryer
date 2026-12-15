@@ -15,6 +15,9 @@ export const state = {
   datasetTree: null,
   visibleNodeIds: new Set(),
   selectedNodeId: null,
+  linkDepth: 2,
+  linkRelationFilter: "",
+  exploreHistory: [],
   activeLevelFilter: null,
   worldMap2d: null,
   worldMap3d: null,
@@ -64,6 +67,27 @@ export function getSelectedNode() {
 }
 
 export function selectNode(nodeId) {
-  state.selectedNodeId = nodeId || null;
+  const nextId = nodeId || null;
+  state.selectedNodeId = nextId;
+  if (nextId) {
+    const prev = state.exploreHistory[state.exploreHistory.length - 1];
+    if (prev !== nextId) {
+      state.exploreHistory = [...state.exploreHistory.slice(-11), nextId];
+    }
+  }
   notify("selection");
+}
+
+export function buildCurrentDeepLink(overrides = {}) {
+  const params = new URLSearchParams();
+  const nodeId = overrides.node ?? state.selectedNodeId ?? "";
+  const view = overrides.view ?? state.viewMode ?? "local_links";
+  const depth = overrides.depth ?? state.linkDepth ?? 2;
+  const relation = overrides.relation ?? state.linkRelationFilter ?? "";
+  if (nodeId) params.set("node", nodeId);
+  if (view) params.set("view", view);
+  if (depth) params.set("depth", String(depth));
+  if (relation) params.set("relation", relation);
+  if (overrides.pathTo) params.set("path_to", overrides.pathTo);
+  return `${window.location.origin}/explore?${params.toString()}`;
 }

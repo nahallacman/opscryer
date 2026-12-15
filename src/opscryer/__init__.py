@@ -24,7 +24,7 @@ from opscryer.platform import (
     platform_adapter_override,
 )
 
-__version__ = "2.0.1"
+__version__ = "2.1.0"
 
 
 def get_package_architecture_map() -> dict[str, Any]:

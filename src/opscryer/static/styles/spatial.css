@@ -78,6 +78,23 @@
 .tree-depth-2 { padding-left: 24px; }
 .tree-depth-3 { padding-left: 34px; font-size: 12px; }
 
+.tree-toggle {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 0 3px;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.tree-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
 .layer-boxes-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
@@ -112,6 +129,8 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .node-card:hover,
@@ -123,19 +142,24 @@
 .node-card-header {
   display: flex;
   justify-content: space-between;
+  align-items: flex-start;
+  gap: 6px;
   font-weight: 600;
+  min-width: 0;
 }
 
 .node-card-summary {
   font-size: 11px;
   color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
 .local-links-columns {
   display: grid;
-  grid-template-columns: 1fr 1.2fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr) minmax(0, 1fr);
   gap: 12px;
   padding: 12px;
+  align-items: start;
 }
 
 .link-column {
@@ -143,10 +167,15 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   padding: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .link-column-focus {
   border-color: var(--accent-sky);
+  position: sticky;
+  top: 8px;
+  align-self: start;
 }
 
 .link-list {
@@ -162,4 +191,48 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.links-explorer-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.links-control-group,
+.links-breadcrumbs,
+.focus-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hop-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-sky);
+  color: var(--accent-sky);
+  margin-right: 4px;
+}
+
+.action-anchor {
+  display: inline-block;
+  text-decoration: none;
+  color: var(--accent-sky);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  border-radius: var(--radius-sm);
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.action-anchor:hover {
+  border-color: var(--accent-sky);
 }

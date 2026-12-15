@@ -113,6 +113,13 @@ export function findShortestPath(source, target, adapter = "") {
   return fetchJson(`/api/v1/graph/shortest-path?${params.toString()}`);
 }
 
+export function fetchNeighborhood(nodeId, { depth = 2, direction = "both", relation = "", adapter = "" } = {}) {
+  const params = new URLSearchParams({ node_id: nodeId, depth: String(depth), direction });
+  if (relation) params.set("relation", relation);
+  if (adapter) params.set("adapter", adapter);
+  return fetchJson(`/api/v1/graph/neighborhood?${params.toString()}`);
+}
+
 export function askAdvisor(question, adapter = "") {
   const params = new URLSearchParams({ q: question });
   if (adapter) params.set("adapter", adapter);

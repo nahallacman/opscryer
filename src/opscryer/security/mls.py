@@ -23,22 +23,25 @@ _VISIBILITY_STRICTNESS: dict[str, int] = {"FULL": 0, "STUB": 1, "OPAQUE": 2}
 
 
 def _safe_level_index(raw: Any, default: int = 1) -> int:
-    if isinstance(raw, bool) or raw is None:
+    if isinstance(raw, (bool, float)) or raw is None:
         return default
     try:
         return int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
 def _parse_strict_rank(raw: Any) -> int | None:
-    if isinstance(raw, bool):
+    # Reject booleans, floats (NaN/Inf or truncation), negative ints, and non-digit strings.
+    if isinstance(raw, (bool, float)):
         return None
-    try:
-        val = int(raw)
-    except (TypeError, ValueError):
-        return None
-    return val if val >= 0 else None
+    if isinstance(raw, int):
+        return raw if raw >= 0 else None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text.isascii() and text.isdigit():
+            return int(text)
+    return None
 
 
 def _parse_strict_comps(raw: Any) -> list[str] | None:
@@ -141,12 +144,8 @@ def resolve_gateway_mls_clearance(environ: Mapping[str, str] | None = None) -> t
     """Read OpsCryer gateway MLS viewer clearance from env; fail closed to ``(0, [])``."""
     env = environ if environ is not None else os.environ
     raw_rank = str(env.get("OPSCRYER_VIEWER_RANK", "0") or "").strip()
-    try:
-        rank = int(raw_rank) if raw_rank else 0
-        if rank < 0:
-            rank = 0
-    except ValueError:
-        rank = 0
+    parsed_rank = _parse_strict_rank(raw_rank) if raw_rank else 0
+    rank = parsed_rank if parsed_rank is not None else 0
     raw_comps = str(env.get("OPSCRYER_VIEWER_COMPARTMENTS", "") or "")
     comps = sorted({c.strip().lower() for c in raw_comps.split(",") if c.strip()})
     return rank, comps
@@ -160,12 +159,15 @@ def is_mls_meta_dominated(
     """Return True iff viewer ``(rank, compartments)`` dominates extracted MLS metadata."""
     if mls is None:
         return True
-    try:
-        node_rank = int(mls.get("classification_rank", 0))
-    except (TypeError, ValueError):
+    if not isinstance(mls, Mapping):
         return False
-    node_comps = frozenset(str(c).strip().lower() for c in (mls.get("compartments") or []) if str(c).strip())
-    return viewer_rank >= node_rank and node_comps.issubset(comp_set)
+    v_rank = _parse_strict_rank(viewer_rank)
+    node_rank = _parse_strict_rank(mls.get("classification_rank", 0))
+    parsed_comps = _parse_strict_comps(mls.get("compartments"))
+    # Fail closed if viewer rank, node rank, or compartments are malformed.
+    if v_rank is None or node_rank is None or parsed_comps is None:
+        return False
+    return v_rank >= node_rank and frozenset(parsed_comps).issubset(comp_set)
 
 
 def filter_spatial_catalog_by_clearance(
@@ -178,7 +180,8 @@ def filter_spatial_catalog_by_clearance(
     clean_input = sanitize_and_validate_graph_payload(dict(catalog)) if isinstance(catalog, Mapping) else {}
     filtered = deepcopy(clean_input)
     comp_set = frozenset(str(c).strip().lower() for c in (viewer_compartments or []) if str(c).strip())
-    v_rank = int(viewer_rank)
+    parsed_v_rank = _parse_strict_rank(viewer_rank)
+    v_rank = parsed_v_rank if parsed_v_rank is not None else 0
 
     raw_nodes = filtered.get("nodes") if isinstance(filtered.get("nodes"), list) else []
     raw_edges = filtered.get("edges") if isinstance(filtered.get("edges"), list) else []
@@ -221,18 +224,21 @@ def filter_spatial_catalog_by_clearance(
         level_idx = _safe_level_index(node.get("level_index"), default=1)
         is_root = nid in ("root-company", "cluster-home") or level_idx == 0
         mls = extract_node_mls(node)
+        nested_ok = _object_tree_permitted_by_mls(node, v_rank, comp_set)
         if mls is None:
-            kept_nodes.append(deepcopy(node))
+            if nested_ok:
+                kept_nodes.append(deepcopy(node))
             continue
 
         node_rank = int(mls.get("classification_rank", 0))
         node_comps = frozenset(str(c).strip().lower() for c in (mls.get("compartments") or []) if str(c).strip())
-        # Root nodes bypass MLS only when unclassified (rank 0 and zero compartments).
-        if is_root and node_rank == 0 and not node_comps:
+        # Root nodes bypass MLS only when unclassified (rank 0, zero compartments, and no nested secrets).
+        if is_root and node_rank == 0 and not node_comps and nested_ok:
             kept_nodes.append(deepcopy(node))
             continue
         if v_rank >= node_rank and node_comps.issubset(comp_set):
-            kept_nodes.append(deepcopy(node))
+            if nested_ok:
+                kept_nodes.append(deepcopy(node))
             continue
 
         vis = str(mls.get("visibility") or "STUB").upper()
@@ -278,6 +284,8 @@ def filter_spatial_catalog_by_clearance(
     surviving_edges: list[dict[str, Any]] = []
     for raw_edge in raw_edges:
         if not isinstance(raw_edge, dict) or not str(raw_edge.get("relation") or "").strip():
+            continue
+        if not _object_tree_permitted_by_mls(raw_edge, v_rank, comp_set):
             continue
         mapped_src = id_remap.get(str(raw_edge.get("source") or ""), str(raw_edge.get("source") or ""))
         mapped_dst = id_remap.get(str(raw_edge.get("target") or ""), str(raw_edge.get("target") or ""))
@@ -410,19 +418,12 @@ def filter_gateway_json_payload_by_mls(
                 return False
         return True
 
+    known_list_keys = (
+        "matches", "matched_nodes", "results", "bm25_hits", "sources",
+        "items", "scopes", "added_nodes", "updated_nodes", "events",
+    )
     stripped_node_ids: set[str] = set()
-    for list_key in (
-        "matches",
-        "matched_nodes",
-        "results",
-        "bm25_hits",
-        "sources",
-        "items",
-        "scopes",
-        "added_nodes",
-        "updated_nodes",
-        "events",
-    ):
+    for list_key in known_list_keys:
         if list_key not in out:
             continue
         raw_val = out.get(list_key)
@@ -448,6 +449,18 @@ def filter_gateway_json_payload_by_mls(
                         stripped_node_ids.add(str(raw_id))
         out[list_key] = kept
 
+    # Recursively strip undominated nested MLS objects in arbitrary keys (e.g. metadata, data, node, details).
+    for key in list(out.keys()):
+        if key in known_list_keys or not isinstance(out[key], (dict, list)):
+            continue
+        pruned, changed = _prune_nested_mls(out[key], viewer_rank, comp_set)
+        if changed:
+            stripped_any = True
+        if pruned is None:
+            out.pop(key, None)
+        else:
+            out[key] = pruned
+
     if stripped_node_ids and isinstance(out.get("removed_nodes"), list):
         out["removed_nodes"] = [nid for nid in out["removed_nodes"] if str(nid) not in stripped_node_ids]
     if "events" in out and isinstance(out.get("events"), list) and "event_count" in out:
@@ -467,6 +480,41 @@ def filter_gateway_json_payload_by_mls(
         if isinstance(out.get("quick_links"), list) and not out.get("matches"):
             out["quick_links"] = []
     return out
+
+
+def _prune_nested_mls(
+    obj: Any, viewer_rank: int, comp_set: frozenset[str], *, depth: int = 0, max_depth: int = 16
+) -> tuple[Any, bool]:
+    """Recursively remove undominated nested MLS dicts/items; return ``(pruned, stripped_any)``."""
+    if depth > max_depth:
+        return None, True
+    if isinstance(obj, dict):
+        if not is_mls_meta_dominated(extract_node_mls(obj), viewer_rank, comp_set):
+            return None, True
+        cleaned: dict[str, Any] = {}
+        changed = False
+        for k, v in obj.items():
+            if isinstance(v, (dict, list)):
+                sub, sub_changed = _prune_nested_mls(v, viewer_rank, comp_set, depth=depth + 1, max_depth=max_depth)
+                changed = changed or sub_changed
+                if sub is not None:
+                    cleaned[k] = sub
+            else:
+                cleaned[k] = v
+        return cleaned, changed
+    if isinstance(obj, list):
+        kept_items: list[Any] = []
+        changed = False
+        for item in obj:
+            if isinstance(item, (dict, list)):
+                sub, sub_changed = _prune_nested_mls(item, viewer_rank, comp_set, depth=depth + 1, max_depth=max_depth)
+                changed = changed or sub_changed
+                if sub is not None:
+                    kept_items.append(sub)
+            else:
+                kept_items.append(item)
+        return kept_items, changed
+    return obj, False
 
 
 def _object_tree_permitted_by_mls(
@@ -502,7 +550,8 @@ def is_sse_chunk_permitted_by_mls(
     viewer_compartments: list[str],
 ) -> bool:
     """Reassemble full SSE events, inspect nested objects, and fail closed on malformed JSON."""
-    if not isinstance(chunk, str):
+    v_rank = _parse_strict_rank(viewer_rank)
+    if not isinstance(chunk, str) or v_rank is None:
         return False
     comp_set = frozenset(str(c).strip().lower() for c in (viewer_compartments or []) if str(c).strip())
     normalized = chunk.replace("\r\n", "\n").replace("\r", "\n")
@@ -523,7 +572,7 @@ def is_sse_chunk_permitted_by_mls(
             parsed = json.loads(joined)
         except json.JSONDecodeError:
             return False
-        if not _object_tree_permitted_by_mls(parsed, viewer_rank, comp_set):
+        if not _object_tree_permitted_by_mls(parsed, v_rank, comp_set):
             return False
     return True
 

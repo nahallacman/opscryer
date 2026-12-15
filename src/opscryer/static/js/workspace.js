@@ -38,10 +38,14 @@ function loadSavedPanels(config) {
     // Storage disabled inside restricted iframes; use config defaults.
   }
   const def = config?.default_loadout?.panels;
+  const source = config?.default_loadout?.source || "builtin_default";
   if (def && typeof def === "object") {
-    state.activePanels.dataset_tree = def.dataset_tree !== false;
+    const defSidebar = def.dataset_sidebar ?? def.dataset_tree;
+    const defConsole = def.bottom_console ?? def.rts_console;
+    // Keep the Dataset Tree sidebar open on builtin desktop defaults unless a preset or org loadout hides it.
+    state.activePanels.dataset_tree = source === "builtin_default" ? true : defSidebar !== false;
     state.activePanels.tactical_drawer = def.tactical_drawer !== false;
-    state.activePanels.rts_console = def.rts_console !== false;
+    state.activePanels.rts_console = defConsole !== false;
   }
 }
 
@@ -103,9 +107,11 @@ export function initWorkspaceDialog(config) {
 
   presetSelect.addEventListener("change", () => {
     const chosen = presets[presetSelect.value]?.panels || {};
-    state.activePanels.dataset_tree = chosen.dataset_tree !== false;
+    const chosenSidebar = chosen.dataset_sidebar ?? chosen.dataset_tree;
+    const chosenConsole = chosen.bottom_console ?? chosen.rts_console;
+    state.activePanels.dataset_tree = chosenSidebar !== false;
     state.activePanels.tactical_drawer = chosen.tactical_drawer !== false;
-    state.activePanels.rts_console = chosen.rts_console !== false;
+    state.activePanels.rts_console = chosenConsole !== false;
     persistPanels();
     applyWorkspacePanels();
     renderPanelToggles();

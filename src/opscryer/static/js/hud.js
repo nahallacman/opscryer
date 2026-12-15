@@ -2,7 +2,7 @@
 /* HUD banners, 7-level ribbons, 6-color strip, tactical drawer, and 3x3 RTS command card */
 
 import { askAdvisor, findShortestPath, searchGraph } from "./api.js";
-import { getSelectedNode, notify, selectNode, state } from "./state.js";
+import { buildCurrentDeepLink, getSelectedNode, notify, selectNode, state } from "./state.js";
 import { adjustWorldMapZoom, resetWorldMapCamera } from "./world_map_canvas.js";
 
 export function renderStatusBanners() {
@@ -40,6 +40,7 @@ export function renderLevelsRibbon() {
   if (!ribbon || !strip) return;
 
   const levels = Array.isArray(state.levels?.levels) ? state.levels.levels : [];
+  const breakdown = state.levels?.global_breakdown || {};
   const levelBtns = levels.map((lvl) => {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -47,7 +48,8 @@ export function renderLevelsRibbon() {
     if (state.activeLevelFilter === lvl.id) {
       btn.classList.add("is-active");
     }
-    btn.textContent = `${lvl.icon || ""} ${lvl.label || lvl.id}: ${lvl.global_count ?? 0}`;
+    const count = breakdown[lvl.id]?.count ?? lvl.global_count ?? 0;
+    btn.textContent = `${lvl.icon || ""} ${lvl.short_label || lvl.label || lvl.id}: ${count}`;
     btn.addEventListener("click", () => {
       state.activeLevelFilter = state.activeLevelFilter === lvl.id ? null : lvl.id;
       notify("visibility");
@@ -66,7 +68,7 @@ export function renderLevelsRibbon() {
   strip.replaceChildren(...dots);
 }
 
-export function renderTacticalDrawer() {
+export function renderTacticalDrawer(actions = {}) {
   const badge = document.getElementById("selected-node-badge");
   const details = document.getElementById("tactical-details");
   const vitals = document.getElementById("console-vitals-body");
@@ -94,7 +96,34 @@ export function renderTacticalDrawer() {
   const summary = document.createElement("p");
   summary.className = "muted-text";
   summary.textContent = node.summary || "No summary recorded.";
-  details.replaceChildren(title, meta, summary);
+
+  const quickBar = document.createElement("div");
+  quickBar.className = "focus-actions";
+  if (typeof actions.setView === "function") {
+    const delveBtn = document.createElement("button");
+    delveBtn.type = "button";
+    delveBtn.className = "btn-xs";
+    delveBtn.textContent = "Delve Relations";
+    delveBtn.addEventListener("click", () => actions.setView("local_links"));
+    quickBar.append(delveBtn);
+  }
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "btn-xs";
+  copyBtn.textContent = "Copy Link";
+  copyBtn.addEventListener("click", async () => {
+    const url = buildCurrentDeepLink({ node: node.id });
+    try {
+      await navigator.clipboard.writeText(url);
+      copyBtn.textContent = "Copied!";
+      window.setTimeout(() => { copyBtn.textContent = "Copy Link"; }, 1400);
+    } catch {
+      copyBtn.textContent = "Ready";
+    }
+  });
+  quickBar.append(copyBtn);
+
+  details.replaceChildren(title, meta, summary, quickBar);
 
   vitals.textContent = `${node.label || node.id} | domain=${node.domain} | children=${(node.drilldown_children || []).length}`;
 }

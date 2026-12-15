@@ -227,12 +227,9 @@ class TestAdaptersAndService(unittest.TestCase):
             app = create_app(OpsCryerService(ui_host=PluggableUIHost(environ=env), environ=env), environ=env)
             self.assertIn("/api/v1/graph/catalog", app.openapi()["paths"])
 
-            if importlib.util.find_spec("httpx") is None:
-                return
+            from tests._asgi_client import ASGIClient
 
-            from fastapi.testclient import TestClient
-
-            client = TestClient(app, base_url="http://127.0.0.1:8088")
+            client = ASGIClient(app, base_url="http://127.0.0.1:8088")
 
             r_root = client.get("/")
             self.assertEqual(r_root.status_code, 200)

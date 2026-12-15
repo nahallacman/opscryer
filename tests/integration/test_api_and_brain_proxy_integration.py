@@ -140,6 +140,48 @@ class TestApiAndBrainProxyIntegration(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("opscryer_up 1", metrics_buf.getvalue())
 
+    def test_neighborhood_multi_hop_and_omnibus_env_alias(self) -> None:
+        svc = OpsCryerService(environ={"OPSCRYER_OMNIBUS_API_URL": f"http://127.0.0.1:{self.port}"})
+        self.assertTrue(svc.brain_status()["connected"])
+
+        local_svc = OpsCryerService(environ={})
+        cat = local_svc.graph_catalog()
+        self.assertGreater(len(cat["nodes"]), 0)
+        focus_id = cat["nodes"][0]["id"]
+        code, nb = local_svc.graph_neighborhood(focus_id, depth=2, direction="both")
+        self.assertEqual(code, 200)
+        self.assertEqual(nb["focus"]["id"], focus_id)
+        self.assertEqual(nb["depth"], 2)
+        self.assertGreaterEqual(nb["node_count"], 1)
+
+        code_404, err = local_svc.graph_neighborhood("does-not-exist", depth=2)
+        self.assertEqual(code_404, 404)
+        self.assertEqual(err["error"], "node_not_found")
+
+        # Verify FastAPI /explore deep-link SPA route and /api/v1/graph/neighborhood work end-to-end.
+        from opscryer.api.app import create_app
+        from tests._asgi_client import ASGIClient
+
+        client = ASGIClient(create_app(service=local_svc, environ={}), base_url="http://127.0.0.1:8088")
+        r_explore = client.get(f"/explore?node={focus_id}&view=local_links&depth=2")
+        self.assertEqual(r_explore.status_code, 200)
+        self.assertIn("links-explorer-bar", r_explore.text)
+        r_nb = client.get(f"/api/v1/graph/neighborhood?node_id={focus_id}&depth=2")
+        self.assertEqual(r_nb.status_code, 200)
+        self.assertEqual(r_nb.json()["focus"]["id"], focus_id)
+
+        # Contract parity guard: static JS must read the exact backend keys for sidebar tree & level ribbon.
+        r_tree = client.get("/api/v1/datasets/tree")
+        self.assertEqual(r_tree.status_code, 200)
+        self.assertIn("tree_nodes", r_tree.json())
+        js_tree = client.get("/static/js/dataset_tree.js").text
+        self.assertIn("tree_nodes", js_tree)
+        r_lvl = client.get("/api/v1/graph/levels")
+        self.assertEqual(r_lvl.status_code, 200)
+        self.assertIn("global_breakdown", r_lvl.json())
+        js_hud = client.get("/static/js/hud.js").text
+        self.assertIn("global_breakdown", js_hud)
+
 
 if __name__ == "__main__":
     unittest.main()

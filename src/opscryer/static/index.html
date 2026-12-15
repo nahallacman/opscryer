@@ -23,7 +23,7 @@
       <div class="top-controls">
         <label class="ctrl-label" for="adapter-select">Adapter</label>
         <select id="adapter-select" class="ctrl-select" aria-label="Environment adapter">
-          <option value="live_brain">Live Brain API</option>
+          <option value="live_brain">Live Omnibus / Brain API</option>
           <option value="mock_dev">Standalone Demo</option>
           <option value="kubernetes_production">Kubernetes Harvester</option>
           <option value="prometheus_loki">Prometheus &amp; Loki</option>
@@ -70,6 +70,7 @@
           </div>
         </div>
         <div id="dataset-tree-stats" class="panel-meta">0 / 0 visible</div>
+        <input id="dataset-tree-filter" class="ctrl-input" type="search" placeholder="Filter sidebar nodes..." autocomplete="off">
         <div id="dataset-tree-container" class="tree-scroll"></div>
       </aside>
 
@@ -94,9 +95,14 @@
         </div>
 
         <div id="view-local-links" class="view-pane is-hidden">
+          <div id="links-explorer-bar" class="links-explorer-bar">
+            <div id="links-depth-controls" class="links-control-group" aria-label="Hop depth"></div>
+            <div id="links-relation-filters" class="links-control-group" aria-label="Relation filter"></div>
+            <div id="links-breadcrumbs" class="links-breadcrumbs" aria-label="Exploration trail"></div>
+          </div>
           <div id="local-links-columns" class="local-links-columns">
             <div class="link-column">
-              <h3>Inbound Dependencies</h3>
+              <h3 id="links-inbound-heading">Inbound Dependencies</h3>
               <ul id="links-inbound" class="link-list"></ul>
             </div>
             <div class="link-column link-column-focus">
@@ -104,7 +110,7 @@
               <div id="links-focus" class="focus-card"></div>
             </div>
             <div class="link-column">
-              <h3>Outbound &amp; Drilldown</h3>
+              <h3 id="links-outbound-heading">Outbound &amp; Drilldown</h3>
               <ul id="links-outbound" class="link-list"></ul>
             </div>
           </div>

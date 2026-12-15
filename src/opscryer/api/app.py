@@ -14,6 +14,7 @@ from opscryer.api.service import (
     SSECapacityExceededError,
 )
 from opscryer.config import configure_logging, load_unified_config
+from opscryer.core.event_bus import DEFAULT_RING_BUFFER_CAPACITY, parse_last_event_id
 from opscryer.security.headers import (
     MAX_REQUEST_BODY_BYTES,
     build_security_headers,
@@ -76,7 +77,7 @@ def create_app(
 
     app = FastAPI(
         title="OpsCryer Spatial Operations API",
-        version="2.0.1",
+        version="2.1.0",
         description="Read-only spatial observability, MLS-enforced graph explorer, and zero-build ESM UI host.",
     )
 
@@ -95,12 +96,12 @@ def create_app(
             return resp
 
         content_length = request.headers.get("content-length")
-        if content_length:
-            try:
-                if int(content_length) > MAX_REQUEST_BODY_BYTES:
-                    return JSONResponse({"error": "payload_too_large"}, status_code=413)
-            except ValueError:
+        if content_length is not None and content_length.strip():
+            cl_clean = content_length.strip()
+            if not (cl_clean.isascii() and cl_clean.isdigit()):
                 return JSONResponse({"error": "invalid_content_length"}, status_code=400)
+            if int(cl_clean) > MAX_REQUEST_BODY_BYTES:
+                return JSONResponse({"error": "payload_too_large"}, status_code=413)
 
         if request.method.upper() == "POST":
             post_ok, post_code, post_reason = validate_post_request_security(dict(request.headers), environ=active_env)
@@ -146,6 +147,7 @@ def create_app(
     @app.get("/", include_in_schema=False)
     @app.get("/world-map", include_in_schema=False)
     @app.get("/map-2d", include_in_schema=False)
+    @app.get("/explore", include_in_schema=False)
     def ui_entrypoint() -> Response:
         return _serve_ui_asset("index.html")
 
@@ -184,6 +186,25 @@ def create_app(
     @app.get("/api/v1/graph/drilldown")
     def graph_drilldown(request: Request, node_id: str = Query(...), adapter: str = "") -> JSONResponse:
         code, body = svc.graph_drilldown(node_id, adapter_profile=adapter, headers=dict(request.headers))
+        return JSONResponse(body, status_code=code)
+
+    @app.get("/api/v1/graph/neighborhood")
+    def graph_neighborhood(
+        request: Request,
+        node_id: str = Query(...),
+        depth: int = 2,
+        direction: str = "both",
+        relation: str = "",
+        adapter: str = "",
+    ) -> JSONResponse:
+        code, body = svc.graph_neighborhood(
+            node_id,
+            depth=depth,
+            direction=direction,
+            relation=relation,
+            adapter_profile=adapter,
+            headers=dict(request.headers),
+        )
         return JSONResponse(body, status_code=code)
 
     @app.get("/api/v1/graph/shortest-path")
@@ -284,11 +305,11 @@ def create_app(
 
     @app.get("/api/v1/events/stream")
     def events_stream(request: Request, max_events: int | None = None) -> Response:
-        raw_last_id = request.headers.get("last-event-id", "0")
-        try:
-            last_id = max(0, int(raw_last_id))
-        except ValueError:
-            last_id = 0
+        last_id = parse_last_event_id(request.headers.get("last-event-id", "0"))
+        if max_events is not None:
+            if max_events < 1:
+                return JSONResponse({"error": "invalid_max_events"}, status_code=400)
+            max_events = min(max_events, DEFAULT_RING_BUFFER_CAPACITY)
         try:
             gen = svc.events_stream(last_event_id=last_id, max_events=max_events, headers=dict(request.headers))
         except SSECapacityExceededError:

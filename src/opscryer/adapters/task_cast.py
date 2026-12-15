@@ -10,6 +10,7 @@ from meshworks.cast import cast_task, list_predumped_harnesses, resolve_predumpe
 from meshworks.models import list_cast_model_profiles
 from meshworks.security import validate_endpoint_url
 
+from opscryer.core.contract import CONTRACT_VERSION
 from opscryer.security.airlock import evaluate_code_search_airlock
 from opscryer.security.mls import (
     extract_node_mls,
@@ -84,7 +85,12 @@ def dispatch_task_cast(
         raise ValueError("Cast payload requires a non-empty 'target'")
 
     query = str(payload.get("query") or target).strip()
-    airlock = evaluate_code_search_airlock(query, dict(catalog) if isinstance(catalog, Mapping) else None)
+    airlock_catalog = (
+        dict(catalog)
+        if isinstance(catalog, Mapping)
+        else {"schema_version": CONTRACT_VERSION, "nodes": [], "edges": [], "node_count": 0, "edge_count": 0}
+    )
+    airlock = evaluate_code_search_airlock(query, airlock_catalog)
     if airlock.get("reason") == "secret_hunting_blocked":
         raise PermissionError("Cast query rejected by secret-hunting airlock")
 
@@ -110,9 +116,30 @@ def dispatch_task_cast(
     viewer_comps = frozenset(viewer_comps_list)
     target_ctx, node_rank, node_comps = _extract_target_context(catalog, target, viewer_rank, viewer_comps)
 
-    req_rank = int(payload.get("classification_rank", 0) or 0)
+    raw_rank = payload.get("classification_rank", 0)
+    if raw_rank is None:
+        req_rank = 0
+    # Reject booleans, floats, strings, and negative numbers before computing effective MLS rank.
+    elif isinstance(raw_rank, bool) or type(raw_rank) is not int or raw_rank < 0:
+        raise ValueError("classification_rank must be a non-negative integer")
+    else:
+        req_rank = raw_rank
     effective_rank = max(req_rank, node_rank)
-    req_comps = [str(c).strip() for c in (payload.get("compartments") or []) if str(c).strip()]
+
+    raw_comps = payload.get("compartments")
+    if raw_comps is None:
+        req_comps: list[str] = []
+    # Reject bare strings/bytes and non-collection types so strings are never split into characters.
+    elif isinstance(raw_comps, (str, bytes)) or not isinstance(raw_comps, (list, tuple, set, frozenset)):
+        raise ValueError("compartments must be a list, tuple, or set of strings")
+    else:
+        req_comps = []
+        for comp in raw_comps:
+            if not isinstance(comp, str):
+                raise ValueError("compartments entries must be strings")
+            cleaned_comp = comp.strip()
+            if cleaned_comp:
+                req_comps.append(cleaned_comp)
     effective_comps = sorted(set(req_comps) | set(node_comps))
 
     envelope = cast_task(

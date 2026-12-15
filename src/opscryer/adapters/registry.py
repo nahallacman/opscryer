@@ -261,6 +261,10 @@ def answer_operational_question(
     limit: int = 6,
 ) -> dict[str, Any]:
     """Answer an operational topology question strictly via BM25 graph lookup under airlock."""
+    if isinstance(limit, bool) or type(limit) is not int:
+        raise ValueError("limit must be an integer")
+    bounded_limit = max(1, min(20, limit))
+
     airlock = evaluate_code_search_airlock(question, catalog)
     if airlock.get("airlock_blocked"):
         return {
@@ -272,7 +276,7 @@ def answer_operational_question(
         }
 
     engine = KnowledgeGraphEngine(catalog, allow_empty=True)
-    results = engine.search(str(question), limit=max(1, min(20, int(limit))))
+    results = engine.search(str(question), limit=bounded_limit)
     matches = results.get("results", [])
     if not matches:
         answer = "No matching topology nodes were found for that operational query."

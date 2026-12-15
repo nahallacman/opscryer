@@ -4,6 +4,19 @@
 All notable changes to **OpsCryer** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [2.1.0] - 2026-12-15
+
+### Added
+- **Multi-Hop Relations Explorer & Deep-Link Boot (`/explore`, `/api/v1/graph/neighborhood`)**: Added interactive multi-hop neighborhood traversal (`depth`, `direction`) with `OPSCRYER_OMNIBUS_API_URL` alias support, sidebar dataset tree polish, and full API-to-JS contract parity testing (`tests/unit/test_ui_contract_parity.py`).
+- **Stdlib ASGI 3.0 Test Client (`tests/_asgi_client.py`)**: Decoupled FastAPI integration and contract tests from `starlette.testclient` / `httpx2` version churn so all HTTP security and UI parity assertions run reliably across CI environments.
+
+### Fixed
+- **Workspace Preset Panel Mapping (`workspace.js`)**: Fixed panel preset restoration so saved workspace loadouts map panels accurately without dropping sidebar entries.
+
+### Security
+- **SSRF, Redirect, Cardinality & Header Hardening (`adapters/http_client.py`, `adapters/brain_proxy.py`, `adapters/metrics_poller.py`, `adapters/prom_loki.py`, `security/headers.py`)**: Enforced upstream URL validation, HTTP redirect refusal without retries, bounded response caps, Prometheus label validation & cardinality caps, and strict `Host` / `Origin` / `frame-ancestors` CSP header enforcement.
+- **Airlock, SVG Sanitizer, Host Bridge & Guardrails (`security/airlock.py`, `security/sanitizer.py`, `security/guardrails.py`, `security/mls.py`, `static/js/host_bridge.js`, `static/js/main.js`)**: Hardened Unicode/URL-encoded airlock normalization, SVG sanitization, nested MLS clearance enforcement, SSE concurrency slot caps, postMessage host bridge validation, and compound key / basic-auth URL credential guardrails (`tests/unit/test_security_audit_wave2.py`, `tests/unit/test_security_audit_wave3.py`).
+
 ## [2.0.1] - 2026-12-12
 
 ### Fixed
