@@ -199,6 +199,48 @@ class TestApiUiContractParity(unittest.TestCase):
             self.assertEqual(boot["default_adapter_profile"], "live_brain")
             self.assertTrue(boot["brain_url_configured"])
 
+    def test_escalation_trace_payload_matches_hud_and_api_js(self) -> None:
+        code, ingested = self.svc.ingest_escalation_trace(
+            {
+                "schema_version": "meshworks-escalation-trace/v1",
+                "route_source": "local_deterministic",
+                "next_action": "notify_human_blocked",
+                "failure_class": "security_or_policy_gate",
+                "fail_closed": True,
+                "cloud_egress_allowed": False,
+                "env_zone": "airgapped",
+                "classification_rank": 0,
+                "compartments": [],
+                "state_trace": [
+                    {"node": "egress_guard", "outcome": "fail_closed", "detail": "airgap"},
+                ],
+            }
+        )
+        self.assertEqual(code, 200, ingested)
+
+        payload = self.svc.list_escalation_traces()
+        for key in ("traces", "count", "fail_closed_count", "air_gap_offline"):
+            self.assertIn(key, payload)
+        self.assertEqual(payload["count"], 1)
+        self.assertEqual(payload["fail_closed_count"], 1)
+        trace = payload["traces"][0]
+        for key in ("trace_id", "next_action", "fail_closed", "replay_steps", "mermaid", "air_gap_offline"):
+            self.assertIn(key, trace)
+
+        hud_js = (JS_DIR / "hud.js").read_text(encoding="utf-8")
+        for token in ("fetchEscalationTraces", "replay_steps", "air_gap_offline", "mermaid", "fail_closed"):
+            self.assertIn(token, hud_js)
+
+        html_text = INDEX_HTML.read_text(encoding="utf-8")
+        for dom_id in (
+            "escalation-trace-list",
+            "trace-count-badge",
+            "trace-filter-fail-closed",
+            "btn-refresh-traces",
+            "trace-replay-status",
+        ):
+            self.assertIn(f'id="{dom_id}"', html_text)
+
     def test_fastapi_http_roundtrip_and_static_ui_assets(self) -> None:
         # Run full HTTP ASGI round-trip checks whenever optional server extra is present.
         if importlib.util.find_spec("fastapi") is None:

@@ -20,7 +20,9 @@ import { loadDatasetTree, renderDatasetTree, setAllTreeVisible } from "./dataset
 import { initHostBridge } from "./host_bridge.js";
 import {
   initHudForms,
+  loadEscalationTraces,
   renderCommandCard,
+  renderEscalationReplayPanel,
   renderLevelsRibbon,
   renderStatusBanners,
   renderTacticalDrawer,
@@ -174,6 +176,7 @@ function renderAllViews() {
   renderLevelsRibbon();
   renderDatasetTree();
   renderTacticalDrawer({ setView: setViewMode });
+  renderEscalationReplayPanel();
   if (state.viewMode === "world_map_2d" || state.viewMode === "world_map_3d") {
     renderWorldMap();
   } else if (state.viewMode === "layer_boxes") {
@@ -209,6 +212,7 @@ async function loadOperationalData() {
     loadDatasetTree(tree);
     renderCurrenciesBar(document.getElementById("currencies-bar"), currencies);
     renderAllViews();
+    loadEscalationTraces().catch(() => {});
   } catch (err) {
     state.truthError = err?.message || "Live Truth Source Unreachable";
     renderStatusBanners();
@@ -369,7 +373,13 @@ async function bootstrapApp() {
   }
 
   openEventsStream(
-    () => loadOperationalData(),
+    (evt) => {
+      if (evt?.event_type === "meshworks_escalation_trace") {
+        loadEscalationTraces();
+      } else {
+        loadOperationalData();
+      }
+    },
     (status) => {
       state.sseStatus = status;
       renderStatusBanners();

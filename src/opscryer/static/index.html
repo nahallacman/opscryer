@@ -144,6 +144,22 @@
           </form>
           <div id="advisor-output" class="code-output"></div>
         </div>
+
+        <section class="drawer-section" aria-labelledby="escalation-replay-heading">
+          <div class="panel-header">
+            <h3 id="escalation-replay-heading">Escalation Trace Replay</h3>
+            <span id="trace-count-badge" class="badge-pill">0</span>
+          </div>
+          <div class="trace-controls">
+            <label class="trace-filter-label" for="trace-filter-fail-closed">
+              <input id="trace-filter-fail-closed" type="checkbox">
+              <span>Fail-closed only</span>
+            </label>
+            <button type="button" id="btn-refresh-traces" class="btn-xs">Refresh</button>
+          </div>
+          <div id="trace-replay-status" class="panel-meta" role="status"></div>
+          <div id="escalation-trace-list" class="trace-list"></div>
+        </section>
       </aside>
     </main>
 

@@ -194,5 +194,26 @@ class TestV2ArchitectureInvariants(unittest.TestCase):
                 self.assertEqual(ctx.exception.status_code, 403)
 
 
+    def test_pypi_oidc_workflow_and_build_constraints(self) -> None:
+        constraints = REPO_ROOT / "packaging" / "build-constraints.txt"
+        self.assertTrue(constraints.is_file())
+        self.assertNotIn(b"\r\n", constraints.read_bytes())
+
+        wf = REPO_ROOT / ".github" / "workflows" / "publish-pypi.yml"
+        self.assertTrue(wf.is_file())
+        wf_text = wf.read_text(encoding="utf-8")
+        self.assertNotIn("\r\n", wf_text)
+        self.assertIn("id-token: write", wf_text)
+        self.assertEqual(wf_text.count("id-token: write"), 1)
+        self.assertIn("!contains(github.ref_name, '-')", wf_text)
+        self.assertIn("https://pypi.org/p/opscryer", wf_text)
+        self.assertIn("attestations: true", wf_text)
+        for line in wf_text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("- uses:") or stripped.startswith("uses:"):
+                ref = stripped.split("uses:", 1)[1].strip().split("#", 1)[0].strip()
+                self.assertRegex(ref, r"@[0-9a-f]{40}$", f"Unpinned GitHub Action: {ref}")
+
+
 if __name__ == "__main__":
     unittest.main()

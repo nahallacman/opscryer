@@ -24,7 +24,7 @@ from opscryer.platform import (
     platform_adapter_override,
 )
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 
 
 def get_package_architecture_map() -> dict[str, Any]:
@@ -43,6 +43,7 @@ def get_package_architecture_map() -> dict[str, Any]:
                 "opscryer.core.spatial_2d",
                 "opscryer.core.spatial_3d",
                 "opscryer.core.archetypes",
+                "opscryer.core.escalation_traces",
                 "opscryer.core.event_bus",
             ],
             "security": [
@@ -59,7 +60,7 @@ def get_package_architecture_map() -> dict[str, Any]:
                 "opscryer.adapters.metrics_poller",
                 "opscryer.adapters.poller",
                 "opscryer.adapters.prom_loki",
-                "opscryer.adapters.brain_proxy",
+                "opscryer.adapters.omnibus_proxy",
                 "opscryer.adapters.http_client",
                 "opscryer.adapters.webhooks",
                 "opscryer.adapters.registry",

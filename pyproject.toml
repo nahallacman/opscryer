@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opscryer"
-version = "2.1.0"
+version = "2.2.0"
 description = "OpsCryer v2 spatial knowledge graph, MLS operations gateway, and pluggable zero-build ESM UI"
 readme = "README.md"
 requires-python = ">=3.11"

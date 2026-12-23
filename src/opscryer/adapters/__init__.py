@@ -1,14 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
-"""External cluster, observability, Brain proxy, webhook, cast, and MCP adapters."""
+"""External cluster, observability, Omnibus proxy, webhook, cast, and MCP adapters."""
 
 from __future__ import annotations
 
-from opscryer.adapters.brain_proxy import (
-    MAX_BRAIN_RESPONSE_BYTES,
-    extract_brain_delegated_headers,
-    get_brain_api_bearer_token,
-    get_brain_api_url,
-    proxy_brain_json_request,
+from opscryer.adapters.omnibus_proxy import (
+    MAX_OMNIBUS_RESPONSE_BYTES,
+    MAX_OMNIBUS_RESPONSE_BYTES as MAX_BRAIN_RESPONSE_BYTES,
+    extract_omnibus_delegated_headers,
+    extract_omnibus_delegated_headers as extract_brain_delegated_headers,
+    get_omnibus_api_bearer_token,
+    get_omnibus_api_bearer_token as get_brain_api_bearer_token,
+    get_omnibus_api_url,
+    get_omnibus_api_url as get_brain_api_url,
+    proxy_omnibus_json_request,
+    proxy_omnibus_json_request as proxy_brain_json_request,
     validate_upstream_url,
 )
 from opscryer.adapters.cluster_diff import (

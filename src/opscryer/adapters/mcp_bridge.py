@@ -6,6 +6,7 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping
 
+from opscryer import __version__
 from opscryer.adapters.cluster_diff import summarize_live_cluster_health
 from opscryer.adapters.k8s_harvester import harvest_cluster_snapshot
 from opscryer.core.graph_engine import KnowledgeGraphEngine
@@ -116,7 +117,7 @@ def handle_mcp_jsonrpc(
             {
                 "protocolVersion": MCP_PROTOCOL_VERSION,
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "opscryer-readonly-mcp", "version": "2.1.0"},
+                "serverInfo": {"name": "opscryer-readonly-mcp", "version": __version__},
             },
         )
     if method == "ping":

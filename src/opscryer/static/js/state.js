@@ -32,6 +32,9 @@ export const state = {
   delegatedTokens: {},
   hostOrigin: null,
   searchHits: [],
+  escalationTraces: [],
+  traceFailClosedOnly: false,
+  traceError: "",
   sseStatus: "Idle",
   truthError: "",
 };

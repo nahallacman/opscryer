@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Mapping
 
-from opscryer.adapters.brain_proxy import validate_upstream_url
+from opscryer.adapters.omnibus_proxy import validate_upstream_url
 from opscryer.adapters.http_client import urlopen_with_retry
 from opscryer.adapters.k8s_harvester import harvest_cluster_snapshot
 from opscryer.security.sanitizer import sanitize_telemetry

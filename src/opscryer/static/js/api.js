@@ -133,6 +133,17 @@ export function triggerBrainRefresh() {
   });
 }
 
+export function fetchEscalationTraces({ limit = 50, failClosedOnly = false, nextAction = "" } = {}) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (failClosedOnly) params.set("fail_closed_only", "true");
+  if (nextAction) params.set("next_action", nextAction);
+  return fetchJson(`/api/v1/traces/escalation?${params.toString()}`);
+}
+
+export function fetchEscalationTraceDetail(traceId) {
+  return fetchJson(`/api/v1/traces/escalation/${encodeURIComponent(traceId)}`);
+}
+
 export function openEventsStream(onEvent, onStatus) {
   if (typeof EventSource === "undefined") {
     onStatus("Unsupported");

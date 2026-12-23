@@ -4,6 +4,13 @@
 All notable changes to **OpsCryer** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [2.2.0] - 2026-12-22
+
+### Added
+- **Air-Gapped Meshworks Escalation Trace Replay & HUD Panel (`core/escalation_traces.py`, `static/js/hud.js`):** Ingests, validates, sanitizes, and replays `meshworks-escalation-trace/v1` capsules offline inside the OpsCryer cockpit HUD.
+- **Omnibus Primary Upstream Adapter (`adapters/omnibus_proxy.py`):** Promoted `omnibus_proxy` as primary upstream adapter with a backwards-compatible `brain_proxy` shim.
+- **Automated Release & PyPI Trusted Publishing:** Added `.release-it.json`, `scripts/sync_release_version.py`, `packaging/build-constraints.txt`, and `.github/workflows/publish-pypi.yml` (OIDC Trusted Publishing with PEP 740 attestations, `pip-audit`, and CycloneDX SBOM).
+
 ## [2.1.0] - 2026-12-15
 
 ### Added

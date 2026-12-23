@@ -8,6 +8,7 @@ import json
 import sys
 from typing import Any
 
+from opscryer import __version__
 from opscryer.api.app import main as serve_main
 from opscryer.api.service import OpsCryerService
 from opscryer.config import dump_sanitized_config, load_unified_config
@@ -58,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "doctor":
         _print_json(
             {
-                "version": "2.1.0",
+                "version": __version__,
                 "runtime": detect_runtime_capabilities(),
                 "config": dump_sanitized_config(),
                 "contract": service.contract_info(),

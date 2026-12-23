@@ -1,9 +1,225 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* HUD banners, 7-level ribbons, 6-color strip, tactical drawer, and 3x3 RTS command card */
 
-import { askAdvisor, findShortestPath, searchGraph } from "./api.js";
+import { askAdvisor, fetchEscalationTraces, findShortestPath, searchGraph } from "./api.js";
 import { buildCurrentDeepLink, getSelectedNode, notify, selectNode, state } from "./state.js";
 import { adjustWorldMapZoom, resetWorldMapCamera } from "./world_map_canvas.js";
+
+const copyTimers = new WeakMap();
+let copyHandlerWired = false;
+let lastCopyMessage = "";
+
+function reportCopyResult(button, ok) {
+  const tip = button.nextElementSibling;
+  if (!tip) return;
+  window.clearTimeout(copyTimers.get(button));
+  button.removeAttribute("data-copied");
+  button.removeAttribute("data-failed");
+  let message = ok ? "Copied" : "Copy failed";
+  if (message === lastCopyMessage) {
+    message += "\u00A0";
+  }
+  lastCopyMessage = message;
+  tip.textContent = "";
+  void button.offsetWidth;
+  button.setAttribute(ok ? "data-copied" : "data-failed", "");
+  window.requestAnimationFrame(() => {
+    tip.textContent = message;
+  });
+  copyTimers.set(
+    button,
+    window.setTimeout(() => {
+      button.removeAttribute("data-copied");
+      button.removeAttribute("data-failed");
+      tip.textContent = "";
+    }, 2000),
+  );
+}
+
+async function copyFromElement(button, target) {
+  const text = target ? String(target.textContent || "").trim() : "";
+  if (!text) return;
+  try {
+    if (!navigator.clipboard?.writeText) {
+      throw new Error("Clipboard API unavailable");
+    }
+    await navigator.clipboard.writeText(text);
+    reportCopyResult(button, true);
+  } catch {
+    reportCopyResult(button, false);
+  }
+}
+
+function wireCopyCommands() {
+  if (copyHandlerWired) return;
+  copyHandlerWired = true;
+  if ("CommandEvent" in window) {
+    document.addEventListener(
+      "command",
+      (ev) => {
+        if (ev.command === "--copy") {
+          copyFromElement(ev.source, ev.target);
+        }
+      },
+      true,
+    );
+  } else {
+    document.addEventListener("click", (ev) => {
+      if (ev.defaultPrevented) return;
+      const btn = ev.target?.closest?.('button[command="--copy"]');
+      if (!btn) return;
+      const targetId = btn.getAttribute("commandfor");
+      const target = targetId ? document.getElementById(targetId) : null;
+      if (target) {
+        copyFromElement(btn, target);
+      }
+    });
+  }
+}
+
+function resolveTraceBadgeMeta(trace) {
+  if (trace?.fail_closed) {
+    return ["FAIL-CLOSED", "badge-fail-closed"];
+  }
+  if (trace?.next_action === "escalate_frontier_planner") {
+    return ["FAIL-UP", "badge-fail-up"];
+  }
+  if (trace?.next_action === "notify_human_blocked") {
+    return ["BLOCKED", "badge-blocked"];
+  }
+  return ["OK", "badge-ok"];
+}
+
+export function renderEscalationReplayPanel() {
+  const listEl = document.getElementById("escalation-trace-list");
+  const badgeEl = document.getElementById("trace-count-badge");
+  const statusEl = document.getElementById("trace-replay-status");
+  if (!listEl) return;
+
+  const traces = Array.isArray(state.escalationTraces) ? state.escalationTraces : [];
+  if (badgeEl) {
+    badgeEl.textContent = String(traces.length);
+  }
+  if (statusEl && state.traceError) {
+    statusEl.textContent = state.traceError;
+  }
+
+  if (!traces.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted-text";
+    empty.textContent = "No offline escalation traces recorded.";
+    listEl.replaceChildren(empty);
+    return;
+  }
+
+  const cards = traces.map((trace, idx) => {
+    const details = document.createElement("details");
+    details.className = "trace-item";
+
+    const summary = document.createElement("summary");
+    const [badgeText, badgeCls] = resolveTraceBadgeMeta(trace);
+    const badge = document.createElement("span");
+    badge.className = `trace-badge ${badgeCls}`;
+    badge.textContent = badgeText;
+
+    const actionSpan = document.createElement("span");
+    actionSpan.className = "trace-action-label";
+    actionSpan.textContent = String(trace.next_action || "unknown");
+
+    const idSpan = document.createElement("span");
+    idSpan.className = "trace-id-label";
+    idSpan.textContent = String(trace.trace_id || `trace-${idx + 1}`);
+    summary.append(badge, actionSpan, idSpan);
+
+    const body = document.createElement("div");
+    body.className = "trace-item-body";
+
+    const meta = document.createElement("div");
+    meta.className = "panel-meta";
+    const offlineLabel = trace.air_gap_offline ? "yes" : "no";
+    meta.textContent = `route=${trace.route_source || "unknown"} | tier=${trace.target_tier || "human"} | zone=${trace.env_zone || "unknown"} | rank=${trace.classification_rank ?? 0} | offline=${offlineLabel}`;
+    body.append(meta);
+
+    const steps = Array.isArray(trace.replay_steps) ? trace.replay_steps : [];
+    if (steps.length > 0) {
+      const ol = document.createElement("ol");
+      ol.className = "trace-steps";
+      for (const step of steps) {
+        const li = document.createElement("li");
+        const stepTitle = document.createElement("span");
+        stepTitle.textContent = `#${step.step ?? "?"} ${step.node || "step"} -> ${step.outcome || "ok"} [${step.badge || "ok"}]`;
+        li.append(stepTitle);
+        if (step.detail) {
+          const detail = document.createElement("div");
+          detail.className = "trace-step-detail";
+          detail.textContent = String(step.detail);
+          li.append(detail);
+        }
+        ol.append(li);
+      }
+      body.append(ol);
+    }
+
+    if (trace.mermaid) {
+      const codeId = `trace-mermaid-${idx}`;
+      const bar = document.createElement("div");
+      bar.className = "trace-mermaid-bar";
+      const label = document.createElement("span");
+      label.className = "panel-meta";
+      label.textContent = "Mermaid stateDiagram-v2";
+
+      const copyWrap = document.createElement("span");
+      copyWrap.className = "copy";
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "btn-xs copy-button";
+      copyBtn.setAttribute("command", "--copy");
+      copyBtn.setAttribute("commandfor", codeId);
+      copyBtn.setAttribute("aria-label", `Copy Mermaid diagram for ${trace.trace_id || idx + 1}`);
+      copyBtn.textContent = "Copy Mermaid";
+      const tip = document.createElement("span");
+      tip.className = "tip";
+      tip.setAttribute("role", "status");
+      copyWrap.append(copyBtn, tip);
+      bar.append(label, copyWrap);
+
+      const pre = document.createElement("pre");
+      pre.className = "trace-mermaid";
+      const codeEl = document.createElement("code");
+      codeEl.id = codeId;
+      codeEl.textContent = String(trace.mermaid);
+      pre.append(codeEl);
+      body.append(bar, pre);
+    }
+
+    details.append(summary, body);
+    return details;
+  });
+
+  listEl.replaceChildren(...cards);
+}
+
+export async function loadEscalationTraces({ announce = false } = {}) {
+  const statusEl = document.getElementById("trace-replay-status");
+  try {
+    const res = await fetchEscalationTraces({
+      limit: 25,
+      failClosedOnly: Boolean(state.traceFailClosedOnly),
+    });
+    state.escalationTraces = Array.isArray(res?.traces) ? res.traces : [];
+    state.traceError = "";
+    if (announce && statusEl) {
+      const count = state.escalationTraces.length;
+      const mode = state.traceFailClosedOnly ? "fail-closed " : "";
+      statusEl.textContent = `Loaded ${count} ${mode}trace${count === 1 ? "" : "s"}.`;
+    } else if (statusEl && !state.traceError) {
+      statusEl.textContent = "";
+    }
+  } catch (err) {
+    state.traceError = `Trace replay unavailable: ${err?.message || "error"}`;
+  }
+  renderEscalationReplayPanel();
+}
 
 export function renderStatusBanners() {
   const truthEl = document.getElementById("banner-truth");
@@ -219,4 +435,17 @@ export function initHudForms() {
       advisorOut.textContent = `Airlock: ${err.message}`;
     }
   });
+
+  const traceFilter = document.getElementById("trace-filter-fail-closed");
+  traceFilter?.addEventListener("change", (ev) => {
+    state.traceFailClosedOnly = Boolean(ev.target.checked);
+    loadEscalationTraces({ announce: true });
+  });
+
+  const traceRefresh = document.getElementById("btn-refresh-traces");
+  traceRefresh?.addEventListener("click", () => {
+    loadEscalationTraces({ announce: true });
+  });
+
+  wireCopyCommands();
 }

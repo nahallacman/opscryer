@@ -316,8 +316,9 @@ export function initHostBridge(bootstrapConfig, onHostSnapshot) {
   window.addEventListener("message", activeMessageHandler);
 
   // Notify explicitly configured Backstage host origins that the embedded cockpit is ready.
+  const readyVersion = String(bootstrapConfig?.version || "2.2.0");
   for (const origin of allowedOrigins) {
-    postToParent({ type: "opscryer:ready", version: "2.1.0" }, origin);
-    postToParent({ type: "OPSCRYER_READY", version: "2.1.0" }, origin);
+    postToParent({ type: "opscryer:ready", version: readyVersion }, origin);
+    postToParent({ type: "OPSCRYER_READY", version: readyVersion }, origin);
   }
 }

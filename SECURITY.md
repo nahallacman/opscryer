@@ -1,9 +1,17 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Security Policy
 
+## Supported Versions
+
+| Version | Security Support | Notes |
+| :--- | :--- | :--- |
+| `2.2.x` | Supported | Active release series with escalation trace replay, Omnibus primary proxy, and PyPI OIDC Trusted Publishing |
+| `2.0.x – 2.1.x` | Upgrade recommended | Upgrade to `2.2.x` for Wave 2–3 hardening and Omnibus proxy alignment |
+| `< 2.0` | Unsupported | End of life |
+
 ## Reporting a Vulnerability
 
-Please report security issues responsibly through a private GitHub Security Advisory or direct maintainer contact rather than opening public unredacted issues with live credentials, internal topology, or exploit payloads.
+Please report security issues responsibly through a private GitHub Security Advisory at [https://github.com/nahallacman/opscryer/security/advisories/new](https://github.com/nahallacman/opscryer/security/advisories/new) rather than opening public unredacted issues with live credentials, internal topology, or exploit payloads.
 
 ## Security Architecture Highlights
 

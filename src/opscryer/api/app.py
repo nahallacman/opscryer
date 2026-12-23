@@ -7,6 +7,7 @@ import os
 import time
 from typing import Any, Mapping
 
+from opscryer import __version__
 from opscryer.adapters.metrics_poller import record_http_request
 from opscryer.api.service import (
     LiveTruthSourceUnavailableError,
@@ -75,9 +76,13 @@ def create_app(
         method: str
         params: dict[str, Any] = Field(default_factory=dict)
 
+    class EscalationTraceRequest(BaseModel):
+        model_config = ConfigDict(extra="allow")
+        schema_version: str = Field(default="meshworks-escalation-trace/v1")
+
     app = FastAPI(
         title="OpsCryer Spatial Operations API",
-        version="2.1.0",
+        version=__version__,
         description="Read-only spatial observability, MLS-enforced graph explorer, and zero-build ESM UI host.",
     )
 
@@ -324,6 +329,30 @@ def create_app(
     @app.post("/api/v1/mcp")
     def post_mcp(request: Request, body: McpJsonRpcRequest) -> dict[str, Any]:
         return svc.post_mcp(body.model_dump(), headers=dict(request.headers))
+
+    @app.post("/api/v1/traces/escalation")
+    def post_escalation_trace(request: Request, body: EscalationTraceRequest) -> JSONResponse:
+        code, res = svc.ingest_escalation_trace(body.model_dump(), headers=dict(request.headers))
+        return JSONResponse(res, status_code=code)
+
+    @app.get("/api/v1/traces/escalation")
+    def get_escalation_traces(
+        request: Request,
+        limit: int = 50,
+        fail_closed_only: bool = False,
+        next_action: str = "",
+    ) -> dict[str, Any]:
+        return svc.list_escalation_traces(
+            limit=limit,
+            fail_closed_only=fail_closed_only,
+            next_action=next_action,
+            headers=dict(request.headers),
+        )
+
+    @app.get("/api/v1/traces/escalation/{trace_id}")
+    def get_escalation_trace(request: Request, trace_id: str) -> JSONResponse:
+        code, res = svc.get_escalation_trace(trace_id, headers=dict(request.headers))
+        return JSONResponse(res, status_code=code)
 
     return app
 

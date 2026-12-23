@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Mapping
 import urllib.parse
 
+from opscryer import __version__
 from opscryer.platform import get_platform_adapter
 from opscryer.security.headers import (
     build_security_headers,
@@ -201,7 +202,7 @@ class PluggableUIHost:
         explicit_profile = str(env.get("OPSCRYER_ADAPTER_PROFILE") or "").strip()
         default_profile = explicit_profile or ("live_brain" if brain_configured else "mock_dev")
         return {
-            "version": "2.1.0",
+            "version": __version__,
             "ui_mode": ui_mode,
             "api_base": "/api/v1",
             "default_adapter_profile": default_profile,

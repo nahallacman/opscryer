@@ -11,12 +11,13 @@ from pathlib import Path
 import threading
 from typing import Any, Iterator, Mapping
 
-from opscryer.adapters.brain_proxy import (
+from opscryer import __version__
+from opscryer.adapters.omnibus_proxy import (
     LiveTruthSourceUnavailableError,
-    fetch_live_brain_catalog,
-    get_brain_api_url,
+    fetch_live_omnibus_catalog,
+    get_omnibus_api_url,
     is_truth_mode_enabled,
-    proxy_brain_json_request,
+    proxy_omnibus_json_request,
 )
 from opscryer.adapters.cluster_diff import summarize_live_cluster_health
 from opscryer.adapters.k8s_harvester import harvest_cluster_snapshot
@@ -43,6 +44,7 @@ from opscryer.core.contract import (
     validate_spatial_graph_contract,
 )
 from opscryer.core.dataset_tree import PRIMARY_DATASET_ID, build_normalized_dataset_tree
+from opscryer.core.escalation_traces import EscalationTraceServiceMixin, EscalationTraceStore
 from opscryer.core.event_bus import (
     _DEFAULT_SSE_SLOTS,
     get_delta,
@@ -101,6 +103,7 @@ CORE_GET_ROUTES: tuple[str, ...] = (
     "/api/v1/workspace/config",
     "/api/v1/environment-adapters",
     "/api/v1/events/stream",
+    "/api/v1/traces/escalation",
 )
 
 CORE_POST_ROUTES: tuple[str, ...] = (
@@ -109,6 +112,7 @@ CORE_POST_ROUTES: tuple[str, ...] = (
     "/api/v1/world-map/unit-types",
     "/api/v1/cast",
     "/api/v1/mcp",
+    "/api/v1/traces/escalation",
 )
 
 
@@ -154,7 +158,7 @@ class _ManagedSSEStream:
         self._release_once()
 
 
-class OpsCryerService:
+class OpsCryerService(EscalationTraceServiceMixin):
     """Hexagonal application service serving all OpsCryer v2 operational and graph workflows."""
 
     def __init__(
@@ -169,6 +173,7 @@ class OpsCryerService:
         self.ui_host = ui_host or PluggableUIHost(environ=environ)
         self._custom_catalog = copy.deepcopy(catalog) if isinstance(catalog, dict) else None
         self._dynamic_events: list[dict[str, Any]] = []
+        self._trace_store = EscalationTraceStore()
 
     def _env(self) -> Mapping[str, str]:
         return self._environ if self._environ is not None else os.environ
@@ -185,20 +190,20 @@ class OpsCryerService:
                 return copy.deepcopy(self._custom_catalog)
 
         env = self._env()
-        brain_url = get_brain_api_url(environ=env)
-        # Route default and explicit live_brain requests to the configured Brain API (failing closed in truth mode).
-        if brain_url and adapter_profile in ("", "live_brain"):
-            live_catalog = fetch_live_brain_catalog(incoming_headers=headers, environ=env)
+        brain_url = get_omnibus_api_url(environ=env)
+        # Route default, live_omnibus, and legacy live_brain requests to Omnibus (failing closed in truth mode).
+        if brain_url and adapter_profile in ("", "live_omnibus", "live_brain"):
+            live_catalog = fetch_live_omnibus_catalog(incoming_headers=headers, environ=env)
             if live_catalog is not None:
                 return live_catalog
-        if adapter_profile == "live_brain" and not brain_url and is_truth_mode_enabled(env):
+        if adapter_profile in ("live_omnibus", "live_brain") and not brain_url and is_truth_mode_enabled(env):
             raise LiveTruthSourceUnavailableError(
-                "Live Truth Source Unreachable: OPSCRYER_BRAIN_API_URL is not configured.",
+                "Live Truth Source Unreachable: OPSCRYER_OMNIBUS_API_URL is not configured.",
                 status_code=503,
                 upstream_status=0,
             )
 
-        if adapter_profile and adapter_profile != "live_brain":
+        if adapter_profile and adapter_profile not in ("live_omnibus", "live_brain"):
             adapter = get_environment_adapter(adapter_profile)
             return adapter.load_catalog(live=live)
 
@@ -238,7 +243,7 @@ class OpsCryerService:
         payload: dict[str, Any] = {
             "status": "ok",
             "service": "opscryer",
-            "version": "2.1.0",
+            "version": __version__,
             "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
         git_sha = str(self._env().get("OPSCRYER_GIT_SHA") or self._env().get("GIT_SHA") or "").strip()
@@ -287,7 +292,7 @@ class OpsCryerService:
         return {
             "sources": [{"source_system": k, "node_count": v} for k, v in sorted(counts.items())],
             "total_nodes": len(catalog.get("nodes", [])),
-            "brain_connected": bool(get_brain_api_url(environ=self._env())),
+            "brain_connected": bool(get_omnibus_api_url(environ=self._env())),
         }
 
     def graph_drilldown(self, node_id: str, *, adapter_profile: str = "", headers: Mapping[str, str] | None = None) -> tuple[int, dict[str, Any]]:
@@ -338,17 +343,17 @@ class OpsCryerService:
         selected = [node_id] if node_id else None
         return analyze_selection_graph_levels(catalog, selected_ids=selected)
 
-    # --- Brain proxy routes ---
+    # --- Omnibus / legacy Brain proxy routes ---
 
     def brain_status(self, *, headers: Mapping[str, str] | None = None) -> dict[str, Any]:
         env = self._env()
-        url = get_brain_api_url(environ=env)
+        url = get_omnibus_api_url(environ=env)
         if not url:
             return {"connected": False, "mode": "standalone", "brain_url_configured": False}
         # Probe authenticated /api/status so TokenReview/bearer failures are not masked by public /healthz.
-        status, body = proxy_brain_json_request("/api/status", incoming_headers=headers, environ=env)
+        status, body = proxy_omnibus_json_request("/api/status", incoming_headers=headers, environ=env)
         if status == 404:
-            status, body = proxy_brain_json_request("/healthz", incoming_headers=headers, environ=env)
+            status, body = proxy_omnibus_json_request("/healthz", incoming_headers=headers, environ=env)
         return {
             "connected": status == 200,
             "mode": "brain_proxy",
@@ -359,8 +364,8 @@ class OpsCryerService:
 
     def brain_scopes(self, *, headers: Mapping[str, str] | None = None) -> dict[str, Any]:
         env = self._env()
-        if get_brain_api_url(environ=env):
-            status, body = proxy_brain_json_request("/api/v1/scopes", incoming_headers=headers, environ=env)
+        if get_omnibus_api_url(environ=env):
+            status, body = proxy_omnibus_json_request("/api/v1/scopes", incoming_headers=headers, environ=env)
             if status == 200:
                 return body
         return {"scopes": ["personal", "group", "company"], "mode": "standalone"}
@@ -372,8 +377,8 @@ class OpsCryerService:
         headers: Mapping[str, str] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         env = self._env()
-        if get_brain_api_url(environ=env):
-            return proxy_brain_json_request(
+        if get_omnibus_api_url(environ=env):
+            return proxy_omnibus_json_request(
                 "/api/v1/graph/sources/refresh",
                 method="POST",
                 payload=payload or {},
@@ -393,8 +398,8 @@ class OpsCryerService:
             return 400, {"error": "invalid_event_payload"}
         env = self._env()
         sanitized = sanitize_telemetry(dict(payload))
-        if get_brain_api_url(environ=env):
-            return proxy_brain_json_request(
+        if get_omnibus_api_url(environ=env):
+            return proxy_omnibus_json_request(
                 "/api/v1/graph/dynamic-event",
                 method="POST",
                 payload=sanitized,
@@ -473,7 +478,7 @@ class OpsCryerService:
     def workspace_config(self) -> dict[str, Any]:
         env = self._env()
         return build_workspace_config_payload(
-            brain_api_enabled=bool(get_brain_api_url(environ=env)),
+            brain_api_enabled=bool(get_omnibus_api_url(environ=env)),
             telemetry_api_enabled=True,
             nav_links=sanitize_nav_links_env(env.get("OPSCRYER_NAV_LINKS", "")),
             enabled_plugins=parse_enabled_plugins_env(env.get("OPSCRYER_ENABLED_PLUGINS", "")),

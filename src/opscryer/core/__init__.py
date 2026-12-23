@@ -33,6 +33,15 @@ from opscryer.core.dataset_tree import (
     PRIMARY_DATASET_ID,
     build_normalized_dataset_tree,
 )
+from opscryer.core.escalation_traces import (
+    DEFAULT_TRACE_CAPACITY,
+    ESCALATION_REPLAY_SCHEMA,
+    ESCALATION_TRACE_SCHEMA,
+    EscalationTraceServiceMixin,
+    EscalationTraceStore,
+    is_trace_permitted_by_clearance,
+    validate_and_normalize_trace_capsule,
+)
 from opscryer.core.event_bus import (
     MAX_CONCURRENT_SSE_STREAMS,
     EventRingBuffer,
@@ -83,7 +92,12 @@ __all__ = [
     "BUILTIN_UNIT_TYPES",
     "CONTRACT_VERSION",
     "DATASET_TREE_SCHEMA_VERSION",
+    "DEFAULT_TRACE_CAPACITY",
     "DOMAINS",
+    "ESCALATION_REPLAY_SCHEMA",
+    "ESCALATION_TRACE_SCHEMA",
+    "EscalationTraceServiceMixin",
+    "EscalationTraceStore",
     "EventRingBuffer",
     "GRAPH_LAYERS_SCHEMA_VERSION",
     "GRAPH_LEVELS",
@@ -124,6 +138,7 @@ __all__ = [
     "format_sse_event",
     "get_delta",
     "harvest_workspace_truth_graph",
+    "is_trace_permitted_by_clearance",
     "list_unit_types",
     "load_default_demo_catalog",
     "parse_enabled_plugins_env",
@@ -138,6 +153,7 @@ __all__ = [
     "stream_events_generator",
     "summarize_test_verification",
     "upsert_custom_unit_type",
+    "validate_and_normalize_trace_capsule",
     "validate_and_normalize_unit_type",
     "validate_spatial_graph_contract",
 ]
