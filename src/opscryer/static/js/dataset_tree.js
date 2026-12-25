@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* O(1) DFS-interval bitmask Dataset Tree sidebar controller with collapsible branches & search */
+/* O(1) DFS-interval bitmask Dataset Tree sidebar controller with non-destructive SSE refresh */
 
 import { notify, selectNode, state } from "./state.js";
 import { focusNodeOnCanvas } from "./world_map_canvas.js";
@@ -68,7 +68,6 @@ export function loadDatasetTree(treePayload) {
   const initMask = Array.isArray(treePayload?.initial_mask) ? treePayload.initial_mask : [];
   leafMask = Uint8Array.from(initMask.map((v) => (v ? 1 : 0)));
   collapsedIds.clear();
-  // Start with deep level_group branches collapsed when large catalogs (> 30 leaves) load for cleaner UX.
   const items = getTreeItems();
   if (initMask.length > 30) {
     for (const item of items) {
@@ -76,6 +75,27 @@ export function loadDatasetTree(treePayload) {
         collapsedIds.add(item.id);
       }
     }
+  }
+  ensureFilterInputWired();
+  rebuildVisibleSet();
+  renderDatasetTree();
+}
+
+export function refreshDatasetTreePreservingState(treePayload) {
+  // Preserve user collapse state and hidden leaf toggles across live SSE refreshes.
+  const prevVisible = new Set(state.visibleNodeIds);
+  const hadMask = leafMask.length > 0;
+  const prevCollapsed = new Set(collapsedIds);
+  state.datasetTree = treePayload;
+  const leafIds = Array.isArray(treePayload?.leaf_graph_ids) ? treePayload.leaf_graph_ids : [];
+  const initMask = Array.isArray(treePayload?.initial_mask) ? treePayload.initial_mask : [];
+  leafMask = Uint8Array.from(
+    leafIds.map((gid, idx) => (hadMask ? (prevVisible.has(gid) ? 1 : 0) : (initMask[idx] ? 1 : 0))),
+  );
+  collapsedIds.clear();
+  const validIds = new Set(getTreeItems().map((it) => it.id));
+  for (const cid of prevCollapsed) {
+    if (validIds.has(cid)) collapsedIds.add(cid);
   }
   ensureFilterInputWired();
   rebuildVisibleSet();
@@ -105,7 +125,6 @@ export function renderDatasetTree() {
 
   const byId = new Map(items.map((n) => [n.id, n]));
 
-  // Auto-expand ancestors of the currently selected node so users always see where they are.
   if (state.selectedNodeId) {
     const selLeaf = items.find((n) => n.graph_node_id === state.selectedNodeId);
     let cursor = selLeaf?.parent_id;
@@ -191,7 +210,6 @@ export function renderDatasetTree() {
     if (item.graph_node_id) {
       row.addEventListener("click", (ev) => {
         selectNode(item.graph_node_id);
-        // On a physical double-click in map view (ignoring checkbox toggles), center the canvas on the leaf node.
         if (ev.target !== cb && ev.detail >= 2 && (state.viewMode === "world_map_2d" || state.viewMode === "world_map_3d")) {
           focusNodeOnCanvas(item.graph_node_id);
         }

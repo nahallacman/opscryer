@@ -66,6 +66,20 @@ class TestAdaptersAndService(unittest.TestCase):
 
         health = summarize_live_cluster_health(snap)
         self.assertEqual(health["status"], "healthy")
+        self.assertEqual(len(health["nodes"]), len(snap["nodes"]))
+
+        degraded_snap = {
+            "nodes": [
+                {"name": "node-a", "status": "Ready", "roles": ["control-plane"], "cpu_capacity": "8", "memory_capacity_gi": 32.0},
+                {"name": "node-b", "status": "NotReady", "roles": ["worker"], "cpu_capacity": "16", "memory_capacity_gi": 64.0},
+            ],
+            "pods": [],
+        }
+        bad_health = summarize_live_cluster_health(degraded_snap)
+        self.assertEqual(bad_health["status"], "critical")
+        self.assertEqual(bad_health["ready_node_count"], 1)
+        self.assertEqual(bad_health["hotspots"][0]["reason"], "NodeNotReady")
+        self.assertEqual(bad_health["hotspots"][0]["name"], "node-b")
 
         diff = compute_catalog_diff(k8s_graph, k8s_graph)
         self.assertEqual(diff["drift_count"], 0)
@@ -87,6 +101,10 @@ class TestAdaptersAndService(unittest.TestCase):
         obs = get_observability_signals_report(live=False)
         obs_graph = signals_to_graph(obs)
         self.assertEqual(validate_spatial_graph_contract(obs_graph), [])
+        # Alerts must anchor onto real service nodes instead of floating obs-alert:* nodes.
+        self.assertFalse(any(str(n.get("id", "")).startswith("obs-alert:") for n in obs_graph["nodes"]))
+        self.assertTrue(any(n.get("attached_alerts") for n in obs_graph["nodes"]))
+        self.assertGreaterEqual(len(obs_graph.get("active_alerts", [])), 1)
 
         receipt = notify_cluster_degraded(health, webhook_url="https://hooks.example.org/notify", dry_run=True)
         self.assertTrue(receipt["dry_run"])

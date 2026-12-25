@@ -80,6 +80,24 @@ def create_app(
         model_config = ConfigDict(extra="allow")
         schema_version: str = Field(default="meshworks-escalation-trace/v1")
 
+    class ControlTowerJobsSyncRequest(BaseModel):
+        model_config = ConfigDict(extra="allow")
+        jobs: list[dict[str, Any]] = Field(default_factory=list)
+
+    class ControlTowerJobStateRequest(BaseModel):
+        enabled: bool
+        reason: str = ""
+
+    class ControlTowerTriggerRequest(BaseModel):
+        dry_run: bool = True
+        requested_tier: str = ""
+        force: bool = False
+        reason: str = ""
+
+    class ControlTowerRunIngestRequest(BaseModel):
+        model_config = ConfigDict(extra="allow")
+        schema_version: str = Field(default="control-tower.run/v1")
+
     app = FastAPI(
         title="OpsCryer Spatial Operations API",
         version=__version__,
@@ -352,6 +370,63 @@ def create_app(
     @app.get("/api/v1/traces/escalation/{trace_id}")
     def get_escalation_trace(request: Request, trace_id: str) -> JSONResponse:
         code, res = svc.get_escalation_trace(trace_id, headers=dict(request.headers))
+        return JSONResponse(res, status_code=code)
+
+    @app.get("/api/v1/control-tower/overview")
+    def get_control_tower_overview(
+        request: Request,
+        status: str = "",
+        tier: str = "",
+        harness: str = "",
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        return svc.control_tower_overview(
+            status=status, tier=tier, harness=harness, limit=limit, headers=dict(request.headers)
+        )
+
+    @app.post("/api/v1/control-tower/jobs")
+    def post_control_tower_jobs(request: Request, body: ControlTowerJobsSyncRequest) -> JSONResponse:
+        code, res = svc.control_tower_upsert_jobs(body.jobs, headers=dict(request.headers))
+        return JSONResponse(res, status_code=code)
+
+    @app.post("/api/v1/control-tower/jobs/{job_id}/state")
+    def post_control_tower_job_state(
+        request: Request, job_id: str, body: ControlTowerJobStateRequest
+    ) -> JSONResponse:
+        code, res = svc.control_tower_set_job_state(
+            job_id, body.enabled, reason=body.reason, headers=dict(request.headers)
+        )
+        return JSONResponse(res, status_code=code)
+
+    @app.post("/api/v1/control-tower/jobs/{job_id}/trigger")
+    def post_control_tower_job_trigger(
+        request: Request, job_id: str, body: ControlTowerTriggerRequest
+    ) -> JSONResponse:
+        code, res = svc.control_tower_trigger_job(
+            job_id,
+            dry_run=body.dry_run,
+            requested_tier=body.requested_tier,
+            force=body.force,
+            reason=body.reason,
+            headers=dict(request.headers),
+        )
+        return JSONResponse(res, status_code=code)
+
+    @app.get("/api/v1/control-tower/runs")
+    def get_control_tower_runs(
+        request: Request,
+        status: str = "",
+        tier: str = "",
+        harness: str = "",
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        return svc.control_tower_list_runs(
+            status=status, tier=tier, harness=harness, limit=limit, headers=dict(request.headers)
+        )
+
+    @app.post("/api/v1/control-tower/runs")
+    def post_control_tower_run(request: Request, body: ControlTowerRunIngestRequest) -> JSONResponse:
+        code, res = svc.control_tower_ingest_run(body.model_dump(), headers=dict(request.headers))
         return JSONResponse(res, status_code=code)
 
     return app

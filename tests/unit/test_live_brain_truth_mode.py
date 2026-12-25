@@ -94,6 +94,80 @@ class TestLiveBrainTruthMode(unittest.TestCase):
         mocked.assert_called_once()
         self.assertEqual(mocked.call_args.args[0], "/api/status")
 
+    def test_upstream_omnibus_prose_credentials_are_redacted_without_500(self) -> None:
+        import json
+
+        from opscryer.adapters.omnibus_proxy import proxy_omnibus_json_request
+
+        raw_upstream = json.dumps(
+            {
+                "schema_version": "1.0-separable-spatial-graph-contract",
+                "nodes": [
+                    {
+                        "id": "doc:example-runbook",
+                        "label": "Runbook",
+                        "kind": "knowledge_article",
+                        "domain": "processes_workflows",
+                        "summary": "Rotate password: oldvalue and refresh token: example before rollout.",
+                    },
+                    {
+                        "id": "svc-grafana",
+                        "label": "grafana",
+                        "kind": "service",
+                        "domain": "deployments_k8s",
+                        "primary_url": "https://grafana.example.org/d/noc-systems/noc-systems-overview",
+                    },
+                ],
+                "edges": [],
+            }
+        ).encode("utf-8")
+        env = {"OPSCRYER_OMNIBUS_API_URL": "http://127.0.0.1:18089", "OPSCRYER_VIEWER_RANK": "30"}
+        with patch(
+            "opscryer.adapters.omnibus_proxy.urlopen_with_retry",
+            return_value=(200, {}, raw_upstream),
+        ):
+            status, payload = proxy_omnibus_json_request("/api/v1/graph/catalog", environ=env)
+
+        self.assertEqual(status, 200)
+        self.assertEqual(len(payload["nodes"]), 2)
+        summary = next(n["summary"] for n in payload["nodes"] if n["id"] == "doc:example-runbook")
+        self.assertIn("[REDACTED]", summary)
+        self.assertNotIn("oldvalue", summary)
+        self.assertNotIn("example", summary)
+
+    def test_omnibus_proxy_catalog_cache_is_mls_scoped_and_invalidates(self) -> None:
+        import json
+
+        from opscryer.adapters.omnibus_proxy import clear_omnibus_proxy_cache, proxy_omnibus_json_request
+
+        clear_omnibus_proxy_cache()
+        raw_upstream = json.dumps(
+            {
+                "schema_version": "1.0-separable-spatial-graph-contract",
+                "nodes": [
+                    {"id": "pub-1", "label": "Public", "kind": "service", "domain": "deployments_k8s"},
+                    {"id": "sec-1", "label": "Restricted", "kind": "service", "domain": "deployments_k8s", "classification_rank": 30},
+                ],
+                "edges": [],
+            }
+        ).encode("utf-8")
+        low_env = {"OPSCRYER_OMNIBUS_API_URL": "http://127.0.0.1:18089", "OPSCRYER_VIEWER_RANK": "0"}
+        high_env = {"OPSCRYER_OMNIBUS_API_URL": "http://127.0.0.1:18089", "OPSCRYER_VIEWER_RANK": "30"}
+        with patch(
+            "opscryer.adapters.omnibus_proxy.urlopen_with_retry",
+            return_value=(200, {}, raw_upstream),
+        ) as mocked:
+            _, low_1 = proxy_omnibus_json_request("/api/v1/graph/catalog", environ=low_env)
+            _, low_2 = proxy_omnibus_json_request("/api/v1/graph/catalog", environ=low_env)
+            _, high_1 = proxy_omnibus_json_request("/api/v1/graph/catalog", environ=high_env)
+            self.assertEqual([n["id"] for n in low_1["nodes"]], ["pub-1"])
+            self.assertEqual([n["id"] for n in low_2["nodes"]], ["pub-1"])
+            self.assertEqual({n["id"] for n in high_1["nodes"]}, {"pub-1", "sec-1"})
+            self.assertEqual(mocked.call_count, 2)
+            clear_omnibus_proxy_cache()
+            proxy_omnibus_json_request("/api/v1/graph/catalog", environ=low_env)
+            self.assertEqual(mocked.call_count, 3)
+
 
 if __name__ == "__main__":
     unittest.main()

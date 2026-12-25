@@ -22,6 +22,7 @@ def _print_json(payload: Any) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="opscryer", description="OpsCryer v2 spatial operations CLI.")
+    parser.add_argument("--version", action="version", version=f"opscryer {__version__}")
     parser.add_argument("--config", default=None, help="Optional YAML/JSON config file path")
     sub = parser.add_subparsers(dest="command")
 

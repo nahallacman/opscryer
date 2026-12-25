@@ -166,7 +166,7 @@ class PluggableUIHost:
         content_type = _SAFE_MIME_TYPES[ext]
         is_html = ext in _HTML_EXTENSIONS
         headers = build_security_headers(is_html=is_html, environ=env)
-        headers["Cache-Control"] = "no-store" if is_html else "public, max-age=300"
+        headers["Cache-Control"] = "no-store" if is_html else "no-cache"
         return StaticAssetResponse(
             path=target,
             content=target.read_bytes(),
@@ -206,6 +206,7 @@ class PluggableUIHost:
             "ui_mode": ui_mode,
             "api_base": "/api/v1",
             "default_adapter_profile": default_profile,
+            "default_view": str(env.get("OPSCRYER_DEFAULT_VIEW") or "layer_boxes").strip().lower() or "layer_boxes",
             "truth_mode": truth_mode,
             "brain_url_configured": brain_configured,
             "allowed_frame_ancestors": frame_ancestors,
@@ -219,6 +220,11 @@ class PluggableUIHost:
                 "events_stream": True,
                 "task_cast": True,
                 "readonly_mcp": True,
+                "command_palette": True,
+                "triage_focus": True,
+                "settings_studio": True,
+                "cluster_hardware": True,
+                "encapsulated_boxes": True,
             },
         }
 

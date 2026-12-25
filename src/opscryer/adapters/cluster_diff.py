@@ -23,9 +23,40 @@ def summarize_live_cluster_health(snapshot: dict[str, Any]) -> dict[str, Any]:
     nodes = [n for n in snapshot.get("nodes", []) if isinstance(n, dict)]
     pods = [p for p in snapshot.get("pods", []) if isinstance(p, dict)]
 
-    ready_nodes = sum(1 for n in nodes if str(n.get("status") or "").lower() == "ready")
+    ready_nodes = 0
+    node_summaries: list[dict[str, Any]] = []
+    node_hotspots: list[dict[str, Any]] = []
+    for n in nodes:
+        n_name = str(n.get("name") or "unknown-node")
+        n_status = str(n.get("status") or "Unknown")
+        is_ready = n_status.lower() == "ready"
+        if is_ready:
+            ready_nodes += 1
+        else:
+            node_hotspots.append(
+                {
+                    "name": n_name,
+                    "node": n_name,
+                    "node_id": f"k8s-node:{n_name}",
+                    "namespace": "cluster",
+                    "severity": "critical",
+                    "reason": "NodeNotReady",
+                    "phase": n_status,
+                    "restarts": 0,
+                }
+            )
+        node_summaries.append(
+            {
+                "name": n_name,
+                "status": n_status,
+                "roles": list(n.get("roles") or []),
+                "cpu_capacity": str(n.get("cpu_capacity") or "0"),
+                "memory_capacity_gi": float(n.get("memory_capacity_gi") or 0.0),
+            }
+        )
+
     pod_counts = {"healthy": 0, "degraded": 0, "critical": 0}
-    hotspots: list[dict[str, Any]] = []
+    pod_hotspots: list[dict[str, Any]] = []
     total_restarts = 0
 
     for pod in pods:
@@ -34,15 +65,22 @@ def summarize_live_cluster_health(snapshot: dict[str, Any]) -> dict[str, Any]:
         restarts = int(pod.get("restarts", 0) or 0)
         total_restarts += restarts
         if health != "healthy":
-            hotspots.append(
+            pod_hotspots.append(
                 {
                     "name": str(pod.get("name") or "pod"),
                     "namespace": str(pod.get("namespace") or "default"),
+                    "node": str(pod.get("node") or ""),
+                    "component": str(pod.get("component") or ""),
                     "severity": health,
                     "phase": str(pod.get("phase") or "Unknown"),
+                    "reason": str(pod.get("phase") or health),
                     "restarts": restarts,
                 }
             )
+
+    # Surface NotReady hardware nodes first, then highest-restart / critical pod hotspots.
+    pod_hotspots.sort(key=lambda h: (0 if h["severity"] == "critical" else 1, -int(h["restarts"]), h["name"]))
+    hotspots = node_hotspots + pod_hotspots
 
     overall = "healthy"
     if ready_nodes < len(nodes) or pod_counts["critical"] > 0:
@@ -57,6 +95,7 @@ def summarize_live_cluster_health(snapshot: dict[str, Any]) -> dict[str, Any]:
         "status": overall,
         "node_count": len(nodes),
         "ready_node_count": ready_nodes,
+        "nodes": node_summaries,
         "pod_count": len(pods),
         "healthy_pods": pod_counts["healthy"],
         "degraded_pods": pod_counts["degraded"],

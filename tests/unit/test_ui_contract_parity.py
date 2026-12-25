@@ -178,12 +178,39 @@ class TestApiUiContractParity(unittest.TestCase):
 
         ws_cfg = self.svc.workspace_config()
         self.assertIn("presets", ws_cfg)
+        self.assertIn("widgets", ws_cfg)
+        self.assertIn("feature_sets", ws_cfg)
         self.assertIn("default_loadout", ws_cfg)
         self.assertIn("panels", ws_cfg["default_loadout"])
+        self.assertEqual(ws_cfg["default_loadout"]["preset"], "rapid_ops")
+        for preset_id in ("rapid_ops", "high_info", "deep_sre", "tactical_rts", "arch_explorer", "focused", "full", "iframe", "minimal", "triage"):
+            self.assertIn(preset_id, ws_cfg["presets"])
+        self.assertTrue(any(w["id"] == "warnings_objectives" for w in ws_cfg["widgets"]))
         workspace_js = (JS_DIR / "workspace.js").read_text(encoding="utf-8")
         for panel_key in ("dataset_sidebar", "tactical_drawer", "bottom_console"):
             self.assertIn(panel_key, ws_cfg["default_loadout"]["panels"])
             self.assertIn(panel_key, workspace_js)
+
+        # Verify both canonical and legacy env-var names resolve for nav_links, plugins, and default preset.
+        dual_env = {
+            "OPSCRYER_NAV_LINKS_JSON": '[{"label":"Docs","href":"https://docs.example.org"}]',
+            "OPSCRYER_PLUGINS": "alpha_pack,beta_pack",
+            "OPSCRYER_DEFAULT_LAYOUT_PRESET": "tactical_rts",
+        }
+        dual_cfg = OpsCryerService(ui_host=PluggableUIHost(environ=dual_env), environ=dual_env).workspace_config()
+        self.assertEqual(dual_cfg["default_loadout"]["preset"], "tactical_rts")
+        self.assertEqual(dual_cfg["enabled_plugins"], ["alpha_pack", "beta_pack"])
+        self.assertEqual(dual_cfg["integrations"]["nav_links"], [{"label": "Docs", "href": "https://docs.example.org"}])
+
+        legacy_env = {
+            "OPSCRYER_NAV_LINKS": '[{"label":"Git","href":"https://git.example.org"}]',
+            "OPSCRYER_ENABLED_PLUGINS": "legacy_pack",
+            "OPSCRYER_DEFAULT_PRESET": "deep_sre",
+        }
+        legacy_cfg = OpsCryerService(ui_host=PluggableUIHost(environ=legacy_env), environ=legacy_env).workspace_config()
+        self.assertEqual(legacy_cfg["default_loadout"]["preset"], "deep_sre")
+        self.assertEqual(legacy_cfg["enabled_plugins"], ["legacy_pack"])
+        self.assertEqual(legacy_cfg["integrations"]["nav_links"], [{"label": "Git", "href": "https://git.example.org"}])
 
         unit_types = self.svc.world_map_unit_types_list()
         self.assertIn("unit_types", unit_types)
@@ -191,6 +218,7 @@ class TestApiUiContractParity(unittest.TestCase):
 
         standalone_boot = self.svc.ui_bootstrap()
         self.assertEqual(standalone_boot["default_adapter_profile"], "mock_dev")
+        self.assertEqual(standalone_boot["default_view"], "layer_boxes")
         self.assertFalse(standalone_boot["brain_url_configured"])
 
         for env_key in ("OPSCRYER_OMNIBUS_API_URL", "OPSCRYER_BRAIN_API_URL"):
@@ -273,9 +301,14 @@ class TestApiUiContractParity(unittest.TestCase):
             "/api/v1/graph/sources": ("sources", "total_nodes"),
             "/api/v1/world-map-2d/layout?mode=domain_grid": ("nodes", "edges"),
             "/api/v1/world-map/layout?mode=unit_type": ("nodes", "edges"),
-            "/api/v1/workspace/config": ("presets", "default_loadout"),
+            "/api/v1/workspace/config": ("presets", "widgets", "feature_sets", "default_loadout"),
             "/api/v1/world-map/unit-types": ("unit_types",),
+            "/api/v1/nodes/hardware-metrics": ("status", "nodes"),
+            "/api/v1/live-cluster-health": ("status", "node_count"),
+            "/api/v1/live-cluster-gitops": ("sync_status", "tracked_pipelines", "items"),
+            "/api/v1/observability-signals": ("schema_version",),
             f"/api/v1/graph/neighborhood?node_id={first_id}&depth=2": ("focus", "inbound", "outbound", "relation_counts"),
+            "/api/v1/control-tower/overview": ("schema_version", "summary", "jobs", "leases", "runs"),
         }
         for path, req_keys in endpoint_keys.items():
             resp = client.get(path)

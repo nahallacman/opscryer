@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -17,8 +20,16 @@ from typing import Any, Mapping
 from meshworks.security import validate_endpoint_url
 
 from opscryer.adapters.http_client import urlopen_with_retry
-from opscryer.security.guardrails import has_rfc3986_url_credentials
-from opscryer.security.mls import filter_gateway_json_payload_by_mls
+from opscryer.security.guardrails import (
+    REDACTED_MARKER,
+    SecretHygieneError,
+    UrlCredentialLeakError,
+    has_rfc3986_url_credentials,
+    preserve_opaque_refs_across_telemetry_sanitize,
+    sanitize_and_validate_graph_payload,
+)
+from opscryer.security.mls import filter_gateway_json_payload_by_mls, resolve_gateway_mls_clearance
+from opscryer.security.sanitizer import sanitize_telemetry
 
 
 MAX_OMNIBUS_RESPONSE_BYTES = 4 * 1024 * 1024
@@ -48,6 +59,16 @@ _NUMERIC_OBFUSCATED_IP_RE = re.compile(
 _ALLOWED_PROXY_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"})
 _TOKEN_CACHE_LOCK = threading.Lock()
 _TOKEN_CACHE: dict[str, Any] = {"path": "", "mtime": 0.0, "token": ""}
+_CATALOG_CACHE_TTL_SEC = 5.0
+_CATALOG_CACHE_LOCK = threading.Lock()
+_CATALOG_FETCH_LOCK = threading.Lock()
+_CATALOG_CACHE: dict[tuple[Any, ...], tuple[float, int, dict[str, Any]]] = {}
+
+
+def clear_omnibus_proxy_cache() -> None:
+    """Clear the short-lived MLS-scoped GET /api/v1/graph/catalog proxy cache."""
+    with _CATALOG_CACHE_LOCK:
+        _CATALOG_CACHE.clear()
 
 
 class LiveTruthSourceUnavailableError(RuntimeError):
@@ -267,6 +288,39 @@ def _is_safe_omnibus_rel_path(rel_path: str) -> bool:
     return True
 
 
+def _scrub_upstream_value(item: Any) -> Any:
+    """Recursively redact only offending secret-like strings/fields while preserving non-sensitive graph data."""
+    if isinstance(item, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in item.items():
+            try:
+                sanitize_and_validate_graph_payload({k: v})
+                cleaned[k] = v
+            except (SecretHygieneError, UrlCredentialLeakError):
+                if isinstance(v, (dict, list)):
+                    cleaned[k] = _scrub_upstream_value(v)
+                else:
+                    cleaned[k] = REDACTED_MARKER
+        return cleaned
+    if isinstance(item, list):
+        return [_scrub_upstream_value(x) for x in item]
+    if isinstance(item, str):
+        try:
+            return sanitize_and_validate_graph_payload(item)
+        except (SecretHygieneError, UrlCredentialLeakError):
+            return REDACTED_MARKER
+    return item
+
+
+def _sanitize_upstream_omnibus_payload(parsed: dict[str, Any]) -> dict[str, Any]:
+    """Redact credential-like prose inside harvested upstream Omnibus nodes without dropping valid nodes."""
+    try:
+        return preserve_opaque_refs_across_telemetry_sanitize(parsed, sanitize_telemetry)
+    except (SecretHygieneError, UrlCredentialLeakError):
+        scrubbed = _scrub_upstream_value(sanitize_telemetry(parsed))
+        return sanitize_and_validate_graph_payload(scrubbed)
+
+
 def proxy_omnibus_json_request(
     path: str,
     *,
@@ -297,41 +351,77 @@ def proxy_omnibus_json_request(
     token = get_omnibus_api_bearer_token(environ=environ)
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    headers.update(extract_omnibus_delegated_headers(incoming_headers))
+    delegated = extract_omnibus_delegated_headers(incoming_headers)
+    headers.update(delegated)
 
-    data: bytes | None = None
-    if payload is not None:
-        data = json.dumps(dict(payload)).encode("utf-8")
-        headers["Content-Type"] = "application/json"
+    # Clear cached catalog reads on any mutation or explicit refresh.
+    if verb != "GET" or rel_path == "/api/v1/graph/sources/refresh":
+        clear_omnibus_proxy_cache()
 
-    req = urllib.request.Request(url, data=data, headers=headers, method=verb)
-    try:
-        status, _, raw_body = urlopen_with_retry(
-            req,
-            timeout=timeout,
-            max_retries=1,
-            max_bytes=MAX_OMNIBUS_RESPONSE_BYTES,
-            allow_redirects=False,
-        )
-    except urllib.error.HTTPError as exc:
-        return int(exc.code), {"error": "brain_upstream_http_error", "status": int(exc.code)}
-    except Exception:
-        return 502, {"error": "brain_upstream_unreachable"}
+    is_cacheable_catalog = verb == "GET" and rel_path == "/api/v1/graph/catalog" and not query_params
+    cache_key: tuple[Any, ...] | None = None
+    if is_cacheable_catalog:
+        v_rank, v_comps = resolve_gateway_mls_clearance(environ=environ)
+        tok_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16] if token else ""
+        del_key = tuple(sorted(delegated.items()))
+        cache_key = (base_url, rel_path, v_rank, tuple(v_comps), tok_hash, del_key)
+        now = time.monotonic()
+        with _CATALOG_CACHE_LOCK:
+            hit = _CATALOG_CACHE.get(cache_key)
+            if hit is not None and (now - hit[0]) < _CATALOG_CACHE_TTL_SEC:
+                return hit[1], copy.deepcopy(hit[2])
 
-    try:
-        parsed = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-    except ValueError:
-        return 502, {"error": "brain_invalid_json"}
+    def _execute_fetch() -> tuple[int, dict[str, Any]]:
+        if cache_key is not None:
+            now_inner = time.monotonic()
+            with _CATALOG_CACHE_LOCK:
+                hit_inner = _CATALOG_CACHE.get(cache_key)
+                if hit_inner is not None and (now_inner - hit_inner[0]) < _CATALOG_CACHE_TTL_SEC:
+                    return hit_inner[1], copy.deepcopy(hit_inner[2])
 
-    if not isinstance(parsed, dict):
-        parsed = {"data": parsed}
-    filtered = filter_gateway_json_payload_by_mls(parsed, environ=environ)
-    return status, filtered
+        data: bytes | None = None
+        if payload is not None:
+            data = json.dumps(dict(payload)).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+
+        req = urllib.request.Request(url, data=data, headers=headers, method=verb)
+        try:
+            status, _, raw_body = urlopen_with_retry(
+                req,
+                timeout=timeout,
+                max_retries=1,
+                max_bytes=MAX_OMNIBUS_RESPONSE_BYTES,
+                allow_redirects=False,
+            )
+        except urllib.error.HTTPError as exc:
+            return int(exc.code), {"error": "brain_upstream_http_error", "status": int(exc.code)}
+        except Exception:
+            return 502, {"error": "brain_upstream_unreachable"}
+
+        try:
+            parsed = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        except ValueError:
+            return 502, {"error": "brain_invalid_json"}
+
+        if not isinstance(parsed, dict):
+            parsed = {"data": parsed}
+        sanitized = _sanitize_upstream_omnibus_payload(parsed)
+        filtered = filter_gateway_json_payload_by_mls(sanitized, environ=environ)
+        if cache_key is not None and status == 200:
+            with _CATALOG_CACHE_LOCK:
+                _CATALOG_CACHE[cache_key] = (time.monotonic(), status, copy.deepcopy(filtered))
+        return status, filtered
+
+    if cache_key is not None:
+        with _CATALOG_FETCH_LOCK:
+            return _execute_fetch()
+    return _execute_fetch()
 
 
 __all__ = [
     "LiveTruthSourceUnavailableError",
     "MAX_OMNIBUS_RESPONSE_BYTES",
+    "clear_omnibus_proxy_cache",
     "extract_omnibus_delegated_headers",
     "fetch_live_omnibus_catalog",
     "get_omnibus_api_bearer_token",

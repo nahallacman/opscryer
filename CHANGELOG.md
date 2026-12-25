@@ -4,6 +4,13 @@
 All notable changes to **OpsCryer** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [2.3.0] - 2026-12-25
+
+### Added
+- **Control Tower Traffic & Orchestration Cockpit (`core/control_tower.py`, `core/control_tower_schema.py`, `static/js/control_tower.js`):** Added live job registry, tier/budget/lease gating, run receipt stream, and polished modal UX inside the OpsCryer cockpit.
+- **RTS Perimeter Cockpit Overhaul & Composable Widget Shell:** Upgraded the zero-build native ESM UI (`layout.css`, `hud.css`, `spatial.css`, `command_palette.js`, `layer_boxes.js`, `settings_studio.js`, `widget_shell.js`, `cluster_ops.js`) with anchored alerts, desktop `minmax(0, 1fr)` grid blowout guards, and responsive docks.
+- **Synthetic Cockpit E2E Test, Screenshot & PyPI-First Onboarding:** Added air-gapped `tests/integration/test_synthetic_cockpit_e2e.py`, sanitized synthetic-data `docs/images/opscryer-cockpit.png`, `opscryer --version`, and PyPI-first `README.md` (`"Omnibus Knowledge API"`).
+
 ## [2.2.0] - 2026-12-22
 
 ### Added

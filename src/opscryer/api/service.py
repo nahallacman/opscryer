@@ -43,6 +43,7 @@ from opscryer.core.contract import (
     resolve_external_graph_path,
     validate_spatial_graph_contract,
 )
+from opscryer.core.control_tower import ControlTowerServiceMixin, ControlTowerStore
 from opscryer.core.dataset_tree import PRIMARY_DATASET_ID, build_normalized_dataset_tree
 from opscryer.core.escalation_traces import EscalationTraceServiceMixin, EscalationTraceStore
 from opscryer.core.event_bus import (
@@ -103,7 +104,7 @@ CORE_GET_ROUTES: tuple[str, ...] = (
     "/api/v1/workspace/config",
     "/api/v1/environment-adapters",
     "/api/v1/events/stream",
-    "/api/v1/traces/escalation",
+    "/api/v1/traces/escalation", "/api/v1/control-tower/overview", "/api/v1/control-tower/runs",
 )
 
 CORE_POST_ROUTES: tuple[str, ...] = (
@@ -112,7 +113,7 @@ CORE_POST_ROUTES: tuple[str, ...] = (
     "/api/v1/world-map/unit-types",
     "/api/v1/cast",
     "/api/v1/mcp",
-    "/api/v1/traces/escalation",
+    "/api/v1/traces/escalation", "/api/v1/control-tower/jobs", "/api/v1/control-tower/runs",
 )
 
 
@@ -158,7 +159,7 @@ class _ManagedSSEStream:
         self._release_once()
 
 
-class OpsCryerService(EscalationTraceServiceMixin):
+class OpsCryerService(EscalationTraceServiceMixin, ControlTowerServiceMixin):
     """Hexagonal application service serving all OpsCryer v2 operational and graph workflows."""
 
     def __init__(
@@ -174,6 +175,7 @@ class OpsCryerService(EscalationTraceServiceMixin):
         self._custom_catalog = copy.deepcopy(catalog) if isinstance(catalog, dict) else None
         self._dynamic_events: list[dict[str, Any]] = []
         self._trace_store = EscalationTraceStore()
+        self._control_tower = ControlTowerStore(environ=environ)
 
     def _env(self) -> Mapping[str, str]:
         return self._environ if self._environ is not None else os.environ
@@ -203,18 +205,18 @@ class OpsCryerService(EscalationTraceServiceMixin):
                 upstream_status=0,
             )
 
-        if adapter_profile and adapter_profile not in ("live_omnibus", "live_brain"):
-            adapter = get_environment_adapter(adapter_profile)
-            return adapter.load_catalog(live=live)
-
         ext_path = resolve_external_graph_path(environ=env)
-        if ext_path is not None and Path(ext_path).is_file():
+        # Honor explicitly mounted OPSCRYER_GRAPH_FILE even on the default standalone adapter profile.
+        if ext_path is not None and Path(ext_path).is_file() and adapter_profile in ("", "mock_dev"):
             try:
                 loaded = json.loads(Path(ext_path).read_text(encoding="utf-8"))
                 if isinstance(loaded, dict) and isinstance(loaded.get("nodes"), list):
                     return loaded
             except Exception:
                 pass
+        if adapter_profile and adapter_profile not in ("live_omnibus", "live_brain"):
+            adapter = get_environment_adapter(adapter_profile)
+            return adapter.load_catalog(live=live)
 
         return load_default_demo_catalog()
 
@@ -480,8 +482,8 @@ class OpsCryerService(EscalationTraceServiceMixin):
         return build_workspace_config_payload(
             brain_api_enabled=bool(get_omnibus_api_url(environ=env)),
             telemetry_api_enabled=True,
-            nav_links=sanitize_nav_links_env(env.get("OPSCRYER_NAV_LINKS", "")),
-            enabled_plugins=parse_enabled_plugins_env(env.get("OPSCRYER_ENABLED_PLUGINS", "")),
+            nav_links=sanitize_nav_links_env(env.get("OPSCRYER_NAV_LINKS_JSON") or env.get("OPSCRYER_NAV_LINKS", "")),
+            enabled_plugins=parse_enabled_plugins_env(env.get("OPSCRYER_PLUGINS") or env.get("OPSCRYER_ENABLED_PLUGINS", "")),
             default_loadout=resolve_default_loadout_config(env),
         )
 

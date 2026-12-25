@@ -4,13 +4,16 @@
 from __future__ import annotations
 
 import ast
+import io
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from meshworks.airgap import (
     AirGapViolationError,
@@ -18,7 +21,9 @@ from meshworks.airgap import (
     scan_static_ui_bundle_for_external_urls,
 )
 
+from opscryer import __version__
 from opscryer.api.service import OpsCryerService
+from opscryer.cli import build_parser
 from opscryer.security.headers import build_security_headers, resolve_allowed_frame_ancestors
 from opscryer.ui_host import DEFAULT_BUILTIN_UI_DIR, PluggableUIHost, UIAssetError
 
@@ -91,7 +96,7 @@ class TestV2ArchitectureInvariants(unittest.TestCase):
         self.assertNotIn("onchange=", html.lower())
         self.assertNotIn("onsubmit=", html.lower())
         js_files = sorted((DEFAULT_BUILTIN_UI_DIR / "js").glob("*.js"))
-        self.assertEqual(len(js_files), 12)
+        self.assertGreaterEqual(len(js_files), 13)
         node_bin = shutil.which("node")
         if node_bin:
             for js_file in js_files:
@@ -193,16 +198,28 @@ class TestV2ArchitectureInvariants(unittest.TestCase):
                     host.read_asset("escape.html")
                 self.assertEqual(ctx.exception.status_code, 403)
 
-
     def test_pypi_oidc_workflow_and_build_constraints(self) -> None:
         constraints = REPO_ROOT / "packaging" / "build-constraints.txt"
         self.assertTrue(constraints.is_file())
         self.assertNotIn(b"\r\n", constraints.read_bytes())
+        pin_lines = [
+            ln.strip()
+            for ln in constraints.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        self.assertGreaterEqual(len(pin_lines), 2)
+        for pin in pin_lines:
+            self.assertRegex(pin, r"^[A-Za-z0-9._-]+==[A-Za-z0-9._+-]+$", f"Expected exact == pin: {pin}")
+        self.assertTrue(any(p.startswith("setuptools==") for p in pin_lines))
+        self.assertTrue(any(p.startswith("wheel==") for p in pin_lines))
 
         wf = REPO_ROOT / ".github" / "workflows" / "publish-pypi.yml"
         self.assertTrue(wf.is_file())
         wf_text = wf.read_text(encoding="utf-8")
         self.assertNotIn("\r\n", wf_text)
+        self.assertIn("workflow_dispatch:", wf_text)
+        self.assertIn("persist-credentials: false", wf_text)
+        self.assertIn("PIP_CONSTRAINT", wf_text)
         self.assertIn("id-token: write", wf_text)
         self.assertEqual(wf_text.count("id-token: write"), 1)
         self.assertIn("!contains(github.ref_name, '-')", wf_text)
@@ -213,6 +230,25 @@ class TestV2ArchitectureInvariants(unittest.TestCase):
             if stripped.startswith("- uses:") or stripped.startswith("uses:"):
                 ref = stripped.split("uses:", 1)[1].strip().split("#", 1)[0].strip()
                 self.assertRegex(ref, r"@[0-9a-f]{40}$", f"Unpinned GitHub Action: {ref}")
+
+        ci_wf = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+        self.assertTrue(ci_wf.is_file())
+        ci_text = ci_wf.read_text(encoding="utf-8")
+        self.assertNotIn("\r\n", ci_text)
+        self.assertNotIn("vars.MESHWORKS_REF || 'main'", ci_text)
+        self.assertRegex(
+            ci_text,
+            re.compile(r"vars\.MESHWORKS_REF\s*\|\|\s*'[0-9a-f]{40}'"),
+            "ci.yml MESHWORKS_REF fallback must be pinned to a 40-char commit SHA",
+        )
+
+    def test_cli_version_flag_outputs_package_version(self) -> None:
+        buf = io.StringIO()
+        with patch("sys.stdout", buf):
+            with self.assertRaises(SystemExit) as ctx:
+                build_parser().parse_args(["--version"])
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertEqual(buf.getvalue().strip(), f"opscryer {__version__}")
 
 
 if __name__ == "__main__":

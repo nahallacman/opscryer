@@ -96,7 +96,7 @@ def _build_domain_grid_layout(
     region_dims: dict[str, tuple[float, float, int]] = {}
     for idx, dom in enumerate(domain_names):
         members = grouped[dom]
-        inner_cols = max(1, min(3, math.ceil(math.sqrt(len(members)))))
+        inner_cols = max(1, min(20, math.ceil(math.sqrt(len(members) * 1.4))))
         inner_rows = max(1, math.ceil(len(members) / inner_cols))
         width = pad_x * 2 + inner_cols * step_x
         height = pad_top + pad_bottom + inner_rows * step_y

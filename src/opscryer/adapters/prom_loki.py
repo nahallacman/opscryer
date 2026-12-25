@@ -154,54 +154,73 @@ def get_observability_signals_report(*, live: bool = False) -> dict[str, Any]:
 
 
 def signals_to_graph(report: dict[str, Any]) -> dict[str, Any]:
-    """Project observability golden signals and alerts into SpatialGraphContract v1 nodes."""
+    """Project observability golden signals into SpatialGraphContract v1 nodes with alerts anchored to real services."""
     nodes: list[dict[str, Any]] = []
+    nodes_by_svc: dict[str, dict[str, Any]] = {}
     edges: list[dict[str, Any]] = []
     for svc, stats in (report.get("golden_signals") or {}).items():
         if not isinstance(stats, dict):
             continue
-        nodes.append(
-            {
-                "id": f"obs-svc:{svc}",
-                "label": str(svc),
-                "kind": "kubernetes_deployment",
-                "domain": "deployments_k8s",
-                "status": str(stats.get("status") or "healthy"),
-                "summary": f"p95={stats.get('latency_p95_ms', 0)}ms, err={stats.get('error_rate_pct', 0)}%",
-                "primary_url": f"https://observability.example.org/services/{svc}",
-                "drilldown_children": [],
-                "tags": ["observability", "golden-signals"],
-                "source_system": "opscryer-prom-loki",
-                "meta": dict(stats),
-            }
-        )
+        node = {
+            "id": f"obs-svc:{svc}",
+            "label": str(svc),
+            "kind": "kubernetes_deployment",
+            "domain": "deployments_k8s",
+            "status": str(stats.get("status") or "healthy"),
+            "summary": f"p95={stats.get('latency_p95_ms', 0)}ms, err={stats.get('error_rate_pct', 0)}%",
+            "primary_url": f"https://observability.example.org/services/{svc}",
+            "drilldown_children": [],
+            "attached_alerts": [],
+            "tags": ["observability", "golden-signals"],
+            "source_system": "opscryer-prom-loki",
+            "meta": dict(stats),
+        }
+        nodes.append(node)
+        nodes_by_svc[str(svc)] = node
+
+    active_alerts: list[dict[str, Any]] = []
+    severity_rank = {"healthy": 0, "info": 1, "warning": 2, "degraded": 3, "critical": 4}
     for alert in report.get("alerts", []):
         if not isinstance(alert, dict):
             continue
-        aid = f"obs-alert:{alert.get('id', 'alert')}"
-        svc = str(alert.get("service") or "")
-        nodes.append(
-            {
-                "id": aid,
-                "label": str(alert.get("id") or "alert"),
-                "kind": "operational_process",
-                "domain": "processes_workflows",
-                "status": "critical" if str(alert.get("severity") or "").lower() == "critical" else "degraded",
-                "summary": str(alert.get("summary") or "Active observability alert"),
-                "primary_url": f"https://observability.example.org/alerts/{alert.get('id', 'alert')}",
+        svc = str(alert.get("service") or "cluster").strip() or "cluster"
+        sev = str(alert.get("severity") or "warning").strip().lower()
+        alert_entry = {
+            "id": str(alert.get("id") or "alert"),
+            "service": svc,
+            "severity": sev,
+            "summary": str(alert.get("summary") or "Active observability alert"),
+            "anchor_node_id": f"obs-svc:{svc}",
+        }
+        active_alerts.append(alert_entry)
+        anchor = nodes_by_svc.get(svc)
+        if anchor is None:
+            anchor = {
+                "id": f"obs-svc:{svc}",
+                "label": svc,
+                "kind": "kubernetes_deployment",
+                "domain": "deployments_k8s",
+                "status": "critical" if sev == "critical" else "degraded",
+                "summary": alert_entry["summary"],
+                "primary_url": f"https://observability.example.org/services/{svc}",
                 "drilldown_children": [],
-                "tags": ["alert", str(alert.get("severity") or "warning")],
+                "attached_alerts": [],
+                "tags": ["observability", "anchored-service"],
                 "source_system": "opscryer-prom-loki",
             }
-        )
-        if svc and any(n["id"] == f"obs-svc:{svc}" for n in nodes):
-            edges.append({"source": aid, "target": f"obs-svc:{svc}", "relation": "alerts_on"})
+            nodes.append(anchor)
+            nodes_by_svc[svc] = anchor
+        anchor.setdefault("attached_alerts", []).append(alert_entry)
+        mapped = "critical" if sev == "critical" else "degraded" if sev in ("error", "high", "warning", "degraded") else "healthy"
+        if severity_rank.get(mapped, 0) > severity_rank.get(str(anchor.get("status") or "healthy").lower(), 0):
+            anchor["status"] = mapped
 
     return {
         "schema_version": CONTRACT_VERSION,
         "title": "Observability Signals Graph",
         "nodes": nodes,
         "edges": edges,
+        "active_alerts": active_alerts,
         "node_count": len(nodes),
         "edge_count": len(edges),
         "meta": {"source_mode": report.get("source_mode", "offline_fixture")},

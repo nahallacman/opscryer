@@ -3,7 +3,7 @@ name: CI Verification
 
 on:
   push:
-    branches: ["main", "refactor/**", "sync/**"]
+    branches: ["main"]
   pull_request:
 
 permissions:
@@ -20,7 +20,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: nahallacman/meshworks
-          ref: ${{ vars.MESHWORKS_REF || 'main' }}
+          ref: ${{ vars.MESHWORKS_REF || '218cf2ff12394012c8484b17b2debfdf5b11a32c' }} # v2.1.0
           path: _deps/meshworks
           token: ${{ secrets.MESHWORKS_READ_TOKEN || github.token }}
 

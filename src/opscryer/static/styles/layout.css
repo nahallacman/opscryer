@@ -1,141 +1,253 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* OpsCryer v2 Application Shell & Responsive Grid Layout */
+/* OpsCryer v2 Sleek Single-Row RTS/4X Perimeter Shell — Maximized Interaction Stage */
 
 .app-shell {
-  display: grid;
-  grid-template-rows: auto auto auto 1fr auto;
+  display: flex;
+  flex-direction: column;
   height: 100vh;
   overflow: hidden;
 }
 
+/* Crisp single-row top command bar on desktop */
 .top-bar {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--gap-sm);
-  padding: 8px 14px;
-  background: var(--bg-surface);
+  gap: 5px;
+  padding: 5px 8px;
+  min-height: 40px;
+  background: linear-gradient(180deg, #162033 0%, var(--bg-surface) 100%);
   border-bottom: 1px solid var(--border-subtle);
-  flex-wrap: wrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+html[data-theme="daylight_noc"] .top-bar,
+html[data-theme="light"] .top-bar {
+  background: linear-gradient(180deg, #ffffff 0%, var(--bg-elevated) 100%);
+}
+
+html[data-theme="tactical_rts"] .top-bar {
+  background: linear-gradient(180deg, #0b1c33 0%, var(--bg-surface) 100%);
+}
+
+.top-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.top-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
 }
 
 .brand-cluster {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 5px;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .brand-glyph {
   color: var(--accent-sky);
-  font-size: 18px;
+  font-size: 16px;
 }
 
 .brand-title {
-  letter-spacing: 0.03em;
-  font-size: 15px;
+  letter-spacing: 0.04em;
+  font-size: 13.5px;
 }
 
 .brand-badge {
-  background: var(--bg-elevated);
+  background: var(--bg-canvas);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  padding: 1px 6px;
+  padding: 1px 5px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10px;
   color: var(--accent-sky);
+}
+
+.slot-top-nav,
+.slot-top-telemetry {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.service-nav-bar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: nowrap;
+}
+
+.service-nav-pill {
+  text-decoration: none;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: rgba(56, 189, 248, 0.08);
+  color: var(--accent-sky);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.service-nav-pill:hover {
+  border-color: var(--accent-sky);
+  background: var(--bg-hover);
 }
 
 .top-controls {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.status-banners {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 14px;
-  background: var(--bg-canvas);
-  border-bottom: 1px solid var(--border-subtle);
-  flex-wrap: wrap;
+  gap: 4px;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .ribbon-bar {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--gap-sm);
-  padding: 6px 14px;
+  gap: 8px;
+  padding: 3px 10px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-subtle);
   flex-wrap: wrap;
 }
 
 .workspace-grid {
+  flex: 1 1 0;
   display: grid;
-  grid-template-columns: 270px 1fr 310px;
+  grid-template-columns: 270px minmax(0, 1fr) 315px;
   min-height: 0;
   overflow: hidden;
 }
 
 .workspace-grid.hide-tree {
-  grid-template-columns: 1fr 310px;
+  grid-template-columns: minmax(0, 1fr) 315px;
 }
 
 .workspace-grid.hide-drawer {
-  grid-template-columns: 270px 1fr;
+  grid-template-columns: 270px minmax(0, 1fr);
 }
 
 .workspace-grid.hide-tree.hide-drawer {
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
 }
 
-.sidebar-panel,
-.drawer-panel {
+.dock-column {
   display: flex;
   flex-direction: column;
+  gap: 8px;
+  min-width: 0;
   min-height: 0;
-  background: var(--bg-surface);
-  border-right: 1px solid var(--border-subtle);
   overflow-y: auto;
-  padding: 10px;
-  gap: 10px;
+  padding: 8px;
+  background: var(--bg-surface);
 }
 
-.drawer-panel {
-  border-right: none;
+.slot-left-dock {
+  border-right: 1px solid var(--border-subtle);
+}
+
+.slot-right-dock {
   border-left: 1px solid var(--border-subtle);
+}
+
+.widget-card {
+  flex: 0 0 auto;
+  border-radius: var(--radius-sm);
 }
 
 .viewport-panel {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--bg-canvas);
+  background:
+    radial-gradient(circle at 20% 10%, rgba(56, 189, 248, 0.08), transparent 44%),
+    radial-gradient(circle at 80% 90%, rgba(168, 85, 247, 0.06), transparent 44%),
+    linear-gradient(rgba(56, 189, 248, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.03) 1px, transparent 1px),
+    var(--bg-canvas);
+  background-size: auto, auto, 36px 36px, 36px 36px, auto;
 }
 
+/* Guaranteed single-row RTS bottom console */
 .rts-console {
-  display: grid;
-  grid-template-columns: 230px 1fr 270px;
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
   gap: 10px;
-  padding: 8px 14px;
-  background: var(--bg-surface);
+  padding: 5px 10px;
+  background: linear-gradient(0deg, #0c1424 0%, var(--bg-elevated) 100%);
+  border-top: 1px solid var(--border-accent);
+}
+
+html[data-theme="daylight_noc"] .rts-console,
+html[data-theme="light"] .rts-console {
+  background: linear-gradient(0deg, #e2e8f0 0%, var(--bg-surface) 100%);
+}
+
+.console-minimap {
+  flex: 0 0 184px;
+}
+
+.console-vitals {
+  flex: 1 1 320px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.console-commands {
+  flex: 0 0 228px;
+}
+
+.slot-bottom-dock {
+  flex: 1 1 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+  padding-top: 6px;
   border-top: 1px solid var(--border-subtle);
 }
 
-@media (max-width: 1024px) {
-  .workspace-grid {
+@media (max-width: 1120px) {
+  .top-bar {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 980px) {
+  .workspace-grid,
+  .workspace-grid.hide-tree,
+  .workspace-grid.hide-drawer {
     grid-template-columns: 1fr;
   }
-  .sidebar-panel,
-  .drawer-panel {
-    max-height: 220px;
+  .dock-column {
+    max-height: 240px;
+    border-right: none;
+    border-left: none;
+    border-top: 1px solid var(--border-subtle);
   }
   .rts-console {
-    grid-template-columns: 1fr;
+    flex-wrap: wrap;
+  }
+  .console-minimap,
+  .console-commands {
+    flex: 1 1 100%;
   }
 }

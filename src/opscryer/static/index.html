@@ -1,9 +1,14 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="command_dark" data-density="comfortable">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+<<<<<<< HEAD
   <title>OpsCryer v2 — Spatial Operations Cockpit</title>
+=======
+  <title>OpsCryer v2 — Rapid Ops Spatial Cockpit</title>
+>>>>>>> 1a1d7a4 (feat: overhaul rts perimeter cockpit with anchored alerts and composable framework)
   <link rel="stylesheet" href="/static/styles/tokens.css">
   <link rel="stylesheet" href="/static/styles/layout.css">
   <link rel="stylesheet" href="/static/styles/hud.css">
@@ -12,86 +17,149 @@
 <body>
   <div id="app-shell" class="app-shell">
     <header class="top-bar" role="banner">
-      <div class="brand-cluster">
-        <span class="brand-glyph" aria-hidden="true">◈</span>
-        <span class="brand-title">OpsCryer</span>
-        <span class="brand-badge" id="ui-version-badge">v2.0</span>
+      <div class="top-bar-left">
+        <div class="brand-cluster">
+          <span class="brand-glyph" aria-hidden="true">◈</span>
+          <span class="brand-title">OpsCryer</span>
+          <span class="brand-badge" id="ui-version-badge">v2.2</span>
+        </div>
       </div>
 
-      <div id="currencies-bar" class="currencies-bar" aria-label="Operational currencies"></div>
+      <div id="slot-top-telemetry" class="slot-container slot-top-telemetry" aria-label="Operational telemetry slot">
+        <button type="button" id="btn-triage-beacon" class="triage-beacon" data-widget-id="anomaly_beacon" aria-pressed="false" title="Toggle Triage Focus Mode (T)">
+          <span class="beacon-dot" aria-hidden="true"></span>
+          <span id="triage-beacon-text">0 Alerts</span>
+        </button>
+        <div id="currencies-bar" class="currencies-bar" data-widget-id="currencies_bar" aria-label="Operational currencies"></div>
+        <button type="button" id="btn-status-pill" class="status-dot-pill" popovertarget="status-popover" title="Connection, Truth Mode &amp; Stream Details">
+          <span id="status-pill-dot" class="status-dot status-bg-green" aria-hidden="true"></span>
+          <span id="status-pill-text">Live</span>
+        </button>
+      </div>
 
       <div class="top-controls">
-        <label class="ctrl-label" for="adapter-select">Adapter</label>
-        <select id="adapter-select" class="ctrl-select" aria-label="Environment adapter">
-          <option value="live_brain">Live Omnibus / Brain API</option>
-          <option value="mock_dev">Standalone Demo</option>
-          <option value="kubernetes_production">Kubernetes Harvester</option>
-          <option value="prometheus_loki">Prometheus &amp; Loki</option>
-        </select>
-
-        <label class="ctrl-label" for="view-mode-select">View</label>
-        <select id="view-mode-select" class="ctrl-select" aria-label="Primary viewport mode">
-          <option value="world_map_2d">2D World Map</option>
-          <option value="world_map_3d">2.5D/3D World Map</option>
+        <select id="view-mode-select" class="ctrl-select ctrl-compact" aria-label="Primary viewport mode">
           <option value="layer_boxes">Layer Boxes</option>
-          <option value="local_links">3-Column Links</option>
+          <option value="world_map_2d">2D Tactical</option>
+          <option value="world_map_3d">2.5D/3D Map</option>
+          <option value="local_links">Links Explorer</option>
         </select>
 
-        <button type="button" id="btn-node-studio" class="btn-secondary">Node Studio</button>
-        <button type="button" id="btn-workspace-layout" class="btn-secondary">Layout</button>
-        <button type="button" id="btn-theme-toggle" class="btn-secondary" aria-label="Toggle theme">Theme</button>
-        <button type="button" id="btn-refresh" class="btn-primary">Refresh</button>
+        <select id="perspective-select" class="ctrl-select ctrl-compact" aria-label="Topology perspective filter">
+          <option value="all">All Layers</option>
+          <option value="infra">Infra &amp; HW</option>
+          <option value="org">Org &amp; Docs</option>
+          <option value="alerts">Alerts Only</option>
+        </select>
+
+        <div class="segmented-mode" role="group" aria-label="Perimeter density mode">
+          <button type="button" id="btn-mode-comfortable" class="seg-mode-btn is-active" aria-pressed="true" title="Collapsed side rails for max viewport">Comfort</button>
+          <button type="button" id="btn-mode-highinfo" class="seg-mode-btn" aria-pressed="false" title="Open Left Warnings/Objectives and Right Inspector rails">High Info</button>
+        </div>
+
+        <button type="button" id="btn-toggle-left-rail" class="btn-rail-toggle" aria-pressed="false" title="Toggle Left Warnings &amp; Objectives Rail (L)">
+          <span class="kbd-hint">L</span>
+          <span>Objectives</span>
+          <span id="left-rail-alert-badge" class="rail-badge is-hidden">0</span>
+        </button>
+
+        <button type="button" id="btn-toggle-right-rail" class="btn-rail-toggle" aria-pressed="false" title="Toggle Right Inspector Rail (R)">
+          <span class="kbd-hint">R</span>
+          <span>Inspector</span>
+        </button>
+
+        <button type="button" id="btn-command-palette" class="btn-secondary btn-kbd" title="Open Command Palette (/ or Ctrl+K)">
+          <span>Find</span>
+          <kbd class="kbd-hint">/</kbd>
+        </button>
+
+        <button type="button" id="btn-tools-menu" class="btn-secondary btn-compact" popovertarget="tools-popover" title="Tools, Adapter, Theme &amp; Control Tower">Tools ▾</button>
+        <button type="button" id="btn-settings" class="btn-secondary btn-compact" title="Workspace Settings (,)">Settings</button>
+        <button type="button" id="btn-refresh" class="btn-primary btn-compact" title="Refresh Live Data (C)">Sync</button>
       </div>
     </header>
 
-    <section id="status-banners" class="status-banners" aria-live="polite">
-      <span id="banner-truth" class="banner-pill banner-info">Truth: Standalone Air-Gapped Catalog</span>
-      <span id="banner-auth" class="banner-pill banner-neutral">Auth: Local Session</span>
-      <span id="banner-sse" class="banner-pill banner-neutral">Stream: Idle</span>
-      <span id="banner-sources" class="banner-pill banner-neutral">Sources: 0</span>
-    </section>
+    <div id="status-alert-strip" class="status-alert-strip is-hidden" role="alert">
+      <span id="status-alert-text" class="status-alert-text"></span>
+      <button type="button" id="btn-alert-signin" class="btn-xs banner-action is-hidden">Sign In</button>
+      <button type="button" id="btn-sse-pending" class="btn-xs banner-action is-hidden">Live update ready</button>
+    </div>
 
-    <section class="ribbon-bar" aria-label="Architecture levels and tactical status">
-      <div id="levels-ribbon" class="levels-ribbon"></div>
-      <div id="tactical-strip" class="tactical-strip"></div>
-      <form id="fast-finder-form" class="fast-finder" role="search">
-        <input id="fast-finder-input" class="finder-input" type="search" placeholder="Fast Ops Finder (BM25 graph search)..." autocomplete="off">
-        <button type="submit" class="btn-primary">Find</button>
+    <section id="slot-ribbon" class="ribbon-bar slot-container slot-ribbon" aria-label="Architecture levels and tactical status">
+      <div id="levels-ribbon" class="levels-ribbon" data-widget-id="level_breakdown"></div>
+      <div id="tactical-strip" class="tactical-strip" data-widget-id="tactical_ribbon" role="group" aria-label="6-color semantic status filters"></div>
+      <form id="fast-finder-form" class="fast-finder" data-widget-id="fast_finder" role="search">
+        <input id="fast-finder-input" class="finder-input" type="search" placeholder="BM25 quick find..." autocomplete="off">
+        <button type="submit" class="btn-primary btn-xs">Find</button>
       </form>
+      <div id="slot-top-nav" class="slot-container slot-top-nav" aria-label="Service launch bar slot">
+        <nav id="service-nav-bar" class="service-nav-bar" data-widget-id="service_nav_bar" aria-label="Control-plane services"></nav>
+      </div>
     </section>
 
-    <main class="workspace-grid" role="main">
-      <aside id="panel-dataset-tree" class="sidebar-panel" aria-label="Dataset tree">
-        <div class="panel-header">
-          <h2>Dataset Tree</h2>
-          <div class="panel-actions">
-            <button type="button" id="btn-tree-all" class="btn-xs">All</button>
-            <button type="button" id="btn-tree-none" class="btn-xs">None</button>
+    <main id="workspace-grid" class="workspace-grid hide-tree hide-drawer" role="main">
+      <div id="slot-left-dock" class="dock-column slot-left-dock is-hidden" aria-label="Left perimeter rail">
+        <details id="panel-warnings-objectives" class="accordion-window widget-card" data-widget-id="warnings_objectives" open>
+          <summary class="accordion-header">
+            <span class="accordion-title">Warnings &amp; Objectives</span>
+            <span id="warnings-count-badge" class="badge-pill">0</span>
+          </summary>
+          <div class="accordion-body">
+            <div class="rail-tab-row" role="group" aria-label="Left rail list filter">
+              <button type="button" id="btn-rail-tab-warnings" class="rail-mini-tab is-active" aria-pressed="true">Warnings</button>
+              <button type="button" id="btn-rail-tab-objectives" class="rail-mini-tab" aria-pressed="false">Objectives</button>
+            </div>
+            <div id="warnings-list" class="objectives-list"></div>
+            <div id="objectives-list" class="objectives-list is-hidden"></div>
           </div>
-        </div>
-        <div id="dataset-tree-stats" class="panel-meta">0 / 0 visible</div>
-        <input id="dataset-tree-filter" class="ctrl-input" type="search" placeholder="Filter sidebar nodes..." autocomplete="off">
-        <div id="dataset-tree-container" class="tree-scroll"></div>
-      </aside>
+        </details>
+
+        <details id="panel-dataset-tree" class="accordion-window sidebar-panel widget-card" data-widget-id="dataset_sidebar" open>
+          <summary class="accordion-header">
+            <span class="accordion-title">Hierarchy Tree</span>
+            <span id="dataset-tree-stats" class="panel-meta">0 / 0</span>
+          </summary>
+          <div class="accordion-body">
+            <div class="panel-actions tree-toolbar">
+              <input id="dataset-tree-filter" class="ctrl-input tree-filter-input" type="search" placeholder="Filter tree..." autocomplete="off">
+              <button type="button" id="btn-tree-all" class="btn-xs">All</button>
+              <button type="button" id="btn-tree-none" class="btn-xs">None</button>
+            </div>
+            <div id="dataset-tree-container" class="tree-scroll"></div>
+          </div>
+        </details>
+      </div>
 
       <section id="panel-viewport" class="viewport-panel" aria-label="Spatial viewport">
-        <div class="viewport-toolbar">
+        <div id="layer-ribbon-bar" class="viewport-toolbar is-hidden" data-widget-id="layer_ribbon">
           <div id="viewport-mode-controls" class="mode-controls">
             <label class="ctrl-label" for="spatial-layout-mode">Layout</label>
             <select id="spatial-layout-mode" class="ctrl-select"></select>
-            <button type="button" id="btn-zoom-in" class="btn-xs">+</button>
-            <button type="button" id="btn-zoom-out" class="btn-xs">-</button>
-            <button type="button" id="btn-zoom-reset" class="btn-xs">Fit</button>
+            <button type="button" id="btn-zoom-in" class="btn-xs" title="Zoom In">+</button>
+            <button type="button" id="btn-zoom-out" class="btn-xs" title="Zoom Out">-</button>
+            <button type="button" id="btn-zoom-reset" class="btn-xs" title="Fit to View">Fit</button>
+            <button type="button" id="btn-triage-toggle-inline" class="btn-xs" title="Toggle Triage Focus Mode (T)">Triage [T]</button>
           </div>
           <div id="finder-results-bar" class="finder-results-bar"></div>
         </div>
 
-        <div id="view-world-map" class="view-pane">
-          <canvas id="world-map-canvas" class="world-canvas" width="1080" height="560" aria-label="Spatial World Map Canvas"></canvas>
+        <div id="view-layer-boxes" class="view-pane">
+          <div class="layer-boxes-toolbar">
+            <div class="layer-nav-buttons">
+              <button type="button" id="btn-layer-root" class="btn-xs" title="Return to L0 Root">⌂ L0</button>
+              <button type="button" id="btn-layer-ascend" class="btn-xs" title="Ascend one layer (W / Esc)">← Ascend [W]</button>
+            </div>
+            <nav id="layer-boxes-breadcrumbs" class="layer-breadcrumbs" aria-label="Encapsulated layer path"></nav>
+            <div id="layer-depth-rail" class="layer-depth-rail" aria-label="Stack depth layers L0 to L4"></div>
+            <span id="layer-boxes-meta" class="panel-meta">L0 Root</span>
+          </div>
+          <div id="layer-boxes-grid" class="layer-boxes-grid"></div>
         </div>
 
-        <div id="view-layer-boxes" class="view-pane is-hidden">
-          <div id="layer-boxes-grid" class="layer-boxes-grid"></div>
+        <div id="view-world-map" class="view-pane is-hidden">
+          <canvas id="world-map-canvas" class="world-canvas" width="1080" height="560" aria-label="Spatial World Map Canvas"></canvas>
+          <div id="canvas-hud-pill" class="canvas-hud-pill">100% · 0 units</div>
+          <div id="canvas-tooltip" class="canvas-tooltip is-hidden" role="tooltip"></div>
         </div>
 
         <div id="view-local-links" class="view-pane is-hidden">
@@ -117,71 +185,402 @@
         </div>
       </section>
 
-      <aside id="panel-tactical-drawer" class="drawer-panel" aria-label="Tactical inspector">
-        <div class="panel-header">
-          <h2>Tactical Inspector</h2>
-          <span id="selected-node-badge" class="badge-pill">None</span>
-        </div>
-        <div id="tactical-details" class="drawer-section">
-          <p class="muted-text">Select a node on the map, layer boxes, or dataset tree.</p>
-        </div>
+      <div id="slot-right-dock" class="dock-column slot-right-dock is-hidden" aria-label="Right perimeter rail">
+        <details id="panel-tactical-drawer" class="accordion-window drawer-panel widget-card" data-widget-id="tactical_drawer" open>
+          <summary class="accordion-header">
+            <span class="accordion-title">Technical Inspector</span>
+            <span id="selected-node-badge" class="badge-pill badge-ellipsis">None</span>
+          </summary>
+          <div id="tactical-details" class="accordion-body inspector-body">
+            <p class="muted-text">Select a box, node, or warning to inspect telemetry, anchored alerts, and real deep links.</p>
+          </div>
+        </details>
 
-        <div class="drawer-section">
-          <h3>Shortest Path</h3>
-          <form id="path-finder-form" class="inline-form">
-            <input id="path-source-input" class="ctrl-input" type="text" placeholder="Source node ID">
-            <input id="path-target-input" class="ctrl-input" type="text" placeholder="Target node ID">
-            <button type="submit" class="btn-secondary">Trace</button>
-          </form>
-          <div id="path-finder-output" class="code-output"></div>
-        </div>
+        <details id="panel-cluster-ops" class="accordion-window widget-card" data-widget-id="cluster_ops" open>
+          <summary class="accordion-header">
+            <span class="accordion-title">Cluster &amp; Hardware Ops</span>
+            <span id="cluster-ops-status" class="panel-meta">Idle</span>
+          </summary>
+          <div class="accordion-body">
+            <div class="accordion-mini-actions">
+              <button type="button" id="btn-refresh-cluster-ops" class="btn-xs">Poll Live Health</button>
+            </div>
+            <div id="cluster-ops-body" class="cluster-ops-body"></div>
+          </div>
+        </details>
 
-        <div class="drawer-section">
-          <h3>Airlocked Ops Advisor</h3>
-          <form id="advisor-form" class="inline-form">
-            <input id="advisor-input" class="ctrl-input" type="text" placeholder="Ask about deployments or blast radius...">
-            <button type="submit" class="btn-secondary">Ask</button>
-          </form>
-          <div id="advisor-output" class="code-output"></div>
-        </div>
+        <details id="panel-shortest-path" class="accordion-window widget-card" data-widget-id="shortest_path">
+          <summary class="accordion-header">
+            <span class="accordion-title">Shortest Path</span>
+          </summary>
+          <div class="accordion-body">
+            <form id="path-finder-form" class="inline-form">
+              <input id="path-source-input" class="ctrl-input" type="text" placeholder="Source node ID (or Shift+Click)">
+              <input id="path-target-input" class="ctrl-input" type="text" placeholder="Target node ID">
+              <div class="panel-actions">
+                <button type="submit" class="btn-secondary btn-xs">Trace</button>
+                <button type="button" id="btn-clear-path" class="btn-xs">Clear</button>
+              </div>
+            </form>
+            <div id="path-finder-output" class="code-output"></div>
+          </div>
+        </details>
 
-        <section class="drawer-section" aria-labelledby="escalation-replay-heading">
-          <div class="panel-header">
-            <h3 id="escalation-replay-heading">Escalation Trace Replay</h3>
+        <details id="panel-ops-advisor" class="accordion-window widget-card" data-widget-id="ops_advisor">
+          <summary class="accordion-header">
+            <span class="accordion-title">Airlocked Ops Advisor</span>
+          </summary>
+          <div class="accordion-body">
+            <form id="advisor-form" class="inline-form">
+              <input id="advisor-input" class="ctrl-input" type="text" placeholder="Ask about deployments or blast radius...">
+              <button type="submit" class="btn-secondary btn-xs">Ask</button>
+            </form>
+            <div id="advisor-output" class="code-output"></div>
+            <div id="advisor-citations" class="advisor-citations"></div>
+          </div>
+        </details>
+
+        <details id="panel-escalation-replay" class="accordion-window widget-card" data-widget-id="escalation_replay">
+          <summary class="accordion-header">
+            <span class="accordion-title" id="escalation-replay-heading">Escalation Trace Replay</span>
             <span id="trace-count-badge" class="badge-pill">0</span>
+          </summary>
+          <div class="accordion-body">
+            <div class="trace-controls">
+              <label class="trace-filter-label" for="trace-filter-fail-closed">
+                <input id="trace-filter-fail-closed" type="checkbox">
+                <span>Fail-closed only</span>
+              </label>
+              <button type="button" id="btn-refresh-traces" class="btn-xs">Refresh</button>
+            </div>
+            <div id="trace-replay-status" class="panel-meta" role="status"></div>
+            <div id="escalation-trace-list" class="trace-list"></div>
           </div>
-          <div class="trace-controls">
-            <label class="trace-filter-label" for="trace-filter-fail-closed">
-              <input id="trace-filter-fail-closed" type="checkbox">
-              <span>Fail-closed only</span>
-            </label>
-            <button type="button" id="btn-refresh-traces" class="btn-xs">Refresh</button>
-          </div>
-          <div id="trace-replay-status" class="panel-meta" role="status"></div>
-          <div id="escalation-trace-list" class="trace-list"></div>
-        </section>
-      </aside>
+        </details>
+      </div>
     </main>
 
-    <footer id="panel-rts-console" class="rts-console" role="contentinfo">
-      <div class="console-minimap">
-        <div class="console-title">Minimap</div>
-        <canvas id="minimap-canvas" class="minimap-canvas" width="210" height="104" aria-label="Spatial minimap"></canvas>
+    <footer id="panel-rts-console" class="rts-console" data-widget-id="bottom_console" role="contentinfo">
+      <div id="console-minimap-wrap" class="console-minimap" data-widget-id="minimap">
+        <div class="console-title">Radar Minimap</div>
+        <canvas id="minimap-canvas" class="minimap-canvas" width="210" height="84" aria-label="Spatial minimap"></canvas>
       </div>
 
-      <div class="console-vitals">
+      <div id="console-vitals-wrap" class="console-vitals" data-widget-id="unit_console">
         <div class="console-title">Unit Vitals &amp; Telemetry</div>
-        <div id="console-vitals-body" class="vitals-body">Select a unit to inspect telemetry.</div>
+        <div id="console-vitals-body" class="vitals-body">Select a sector, service, or host to inspect live telemetry.</div>
       </div>
 
-      <div class="console-commands">
-        <div class="console-title">3x3 Command Card</div>
+      <div id="console-commands-wrap" class="console-commands" data-widget-id="command_card">
+        <div class="console-title">Command Card [Q-C]</div>
         <div id="command-card-grid" class="command-card-grid"></div>
       </div>
+
+      <div id="slot-bottom-dock" class="slot-bottom-dock is-hidden" aria-label="Docked bottom widgets"></div>
     </footer>
   </div>
 
-  <dialog id="dialog-node-studio" class="modal-dialog" aria-labelledby="node-studio-title">
+  <div id="status-popover" popover="auto" class="currency-popover status-popover">
+    <div class="popover-header">
+      <strong>Connection &amp; Runtime Status</strong>
+    </div>
+    <div id="status-banners" class="status-banners-stack" aria-live="polite">
+      <span id="banner-truth" class="banner-pill banner-info">Truth: Checking</span>
+      <span id="banner-auth" class="banner-pill banner-neutral">Auth: Local</span>
+      <button type="button" id="btn-banner-signin" class="btn-xs banner-action is-hidden">Sign In</button>
+      <span id="banner-sse" class="banner-pill banner-neutral">Stream: Idle</span>
+      <span id="banner-sources" class="banner-pill banner-neutral" data-widget-id="knowledge_sources">Sources: 0</span>
+      <span id="banner-profile" class="banner-pill banner-neutral">Comfortable</span>
+    </div>
+  </div>
+
+  <div id="tools-popover" popover="auto" class="currency-popover tools-popover">
+    <div class="popover-header">
+      <strong>Command Tools &amp; Source</strong>
+    </div>
+    <div class="tools-popover-body">
+      <label class="block-label" for="adapter-select">Data Adapter
+        <select id="adapter-select" class="ctrl-select" aria-label="Environment adapter">
+          <option value="live_brain">Live Omnibus / Brain API</option>
+          <option value="mock_dev">Standalone Demo</option>
+          <option value="kubernetes_production">Kubernetes Harvester</option>
+          <option value="prometheus_loki">Prometheus &amp; Loki</option>
+        </select>
+      </label>
+      <div class="tools-btn-grid">
+        <button type="button" id="btn-cluster-ops" class="btn-secondary btn-xs" title="Toggle Live Cluster &amp; Hardware Ops">Cluster Ops</button>
+        <button type="button" id="btn-control-tower" class="btn-secondary btn-xs">Control Tower</button>
+        <button type="button" id="btn-node-studio" class="btn-secondary btn-xs">Node Studio</button>
+        <button type="button" id="btn-theme-toggle" class="btn-secondary btn-xs" aria-label="Toggle theme">Cycle Theme</button>
+        <button type="button" id="btn-workspace-layout" class="btn-secondary btn-xs is-hidden" aria-hidden="true">Layout</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="currency-popover" popover="auto" class="currency-popover">
+    <div class="popover-header">
+      <strong id="currency-popover-title">Breakdown</strong>
+      <span id="currency-popover-meta" class="panel-meta"></span>
+    </div>
+    <div id="currency-popover-list" class="popover-list"></div>
+  </div>
+
+  <dialog id="dialog-command-palette" class="modal-dialog palette-dialog" closedby="any" aria-labelledby="palette-title">
+    <div class="modal-body palette-body">
+      <div class="palette-header">
+        <h2 id="palette-title" class="sr-only">Command Palette</h2>
+        <input id="cmd-palette-input" class="ctrl-input palette-input" type="search" placeholder="Search hosts, services, runbooks, alerts, or actions..." autocomplete="off">
+        <button type="button" id="btn-close-palette" class="btn-xs">Esc</button>
+      </div>
+      <div class="palette-scopes">
+        <label class="toggle-chip" for="cmd-scope-generic">
+          <input id="cmd-scope-generic" type="checkbox" checked>
+          <span>Graph &amp; Ops</span>
+        </label>
+        <label class="toggle-chip" for="cmd-scope-secrets">
+          <input id="cmd-scope-secrets" type="checkbox">
+          <span>Vault-Ref Secrets</span>
+        </label>
+        <span class="panel-meta">Arrow keys to navigate · Enter to jump · Shift+Click on map traces path</span>
+      </div>
+      <div id="cmd-palette-results" class="palette-results" role="listbox" aria-label="Search results"></div>
+    </div>
+  </dialog>
+
+  <dialog id="dialog-settings" class="modal-dialog settings-dialog" closedby="any" aria-labelledby="settings-title">
+    <div class="modal-body settings-body">
+      <div class="modal-header">
+        <div>
+          <h2 id="settings-title">Workspace Settings &amp; Customization</h2>
+          <div id="settings-org-status" class="panel-meta">Profile: Comfortable</div>
+        </div>
+        <div class="panel-actions">
+          <button type="button" id="btn-settings-reset" class="btn-xs">Reset to Org Default</button>
+          <button type="button" id="btn-close-settings" class="btn-secondary">Close</button>
+        </div>
+      </div>
+
+      <div class="settings-tablist" role="tablist" aria-label="Settings categories">
+        <button type="button" id="tab-settings-profiles" class="settings-tab" role="tab" aria-selected="true">Feature Sets</button>
+        <button type="button" id="tab-settings-widgets" class="settings-tab" role="tab" aria-selected="false">Widgets &amp; Slots</button>
+        <button type="button" id="tab-settings-appearance" class="settings-tab" role="tab" aria-selected="false">Appearance &amp; Spatial</button>
+        <button type="button" id="tab-settings-ops" class="settings-tab" role="tab" aria-selected="false">Ops &amp; Live Feeds</button>
+      </div>
+
+      <div id="panel-settings-profiles" class="settings-tabpanel" role="tabpanel" aria-labelledby="tab-settings-profiles">
+        <div class="settings-panel-inner">
+          <div id="settings-profiles-grid" class="profiles-grid"></div>
+          <div class="settings-row-box">
+            <h3>Save Current as Custom Profile</h3>
+            <form id="settings-save-profile-form" class="settings-inline-row">
+              <input id="settings-profile-name" class="ctrl-input" type="text" placeholder="e.g. Night-Shift Triage">
+              <button type="submit" class="btn-primary">Save Profile</button>
+            </form>
+          </div>
+          <div class="settings-row-box">
+            <h3>Export / Import Profile JSON</h3>
+            <p class="muted-text">Exported JSON can be pasted directly into <code>OPSCRYER_DEFAULT_LAYOUT_JSON</code> for team defaults.</p>
+            <textarea id="settings-json-io" class="ctrl-textarea" rows="5" placeholder='{"preset":"rapid_ops","panels":{...}}'></textarea>
+            <div class="panel-actions">
+              <button type="button" id="btn-settings-export" class="btn-secondary">Export Current</button>
+              <button type="button" id="btn-settings-import" class="btn-secondary">Import JSON</button>
+              <span id="settings-io-status" class="panel-meta"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="panel-settings-widgets" class="settings-tabpanel" role="tabpanel" aria-labelledby="tab-settings-widgets" hidden>
+        <div class="settings-panel-inner">
+          <p class="muted-text">Enable, disable, re-dock across slots, or reorder any widget. Changes apply immediately.</p>
+          <div id="settings-widgets-list" class="widgets-settings-list"></div>
+        </div>
+      </div>
+
+      <div id="panel-settings-appearance" class="settings-tabpanel" role="tabpanel" aria-labelledby="tab-settings-appearance" hidden>
+        <div class="settings-panel-inner">
+          <div class="settings-row-box">
+            <h3>Visual Theme</h3>
+            <div id="settings-themes-grid" class="theme-grid"></div>
+          </div>
+          <div class="form-grid">
+            <label>UI Density
+              <select id="settings-density-select" class="ctrl-select">
+                <option value="comfortable">Comfortable</option>
+                <option value="compact">Compact (High Density)</option>
+              </select>
+            </label>
+            <label>Default Landing View
+              <select id="settings-default-view-select" class="ctrl-select">
+                <option value="layer_boxes">Encapsulated Layer Boxes (L0-L4)</option>
+                <option value="world_map_2d">2D Tactical Map</option>
+                <option value="world_map_3d">2.5D/3D World Map</option>
+                <option value="local_links">3-Column Links</option>
+              </select>
+            </label>
+          </div>
+          <label class="toggle-chip" for="settings-reduced-motion">
+            <input id="settings-reduced-motion" type="checkbox">
+            <span>Reduce animations &amp; pulsing effects</span>
+          </label>
+        </div>
+      </div>
+
+      <div id="panel-settings-ops" class="settings-tabpanel" role="tabpanel" aria-labelledby="tab-settings-ops" hidden>
+        <div class="settings-panel-inner">
+          <label class="toggle-chip" for="settings-auto-triage">
+            <input id="settings-auto-triage" type="checkbox">
+            <span>Auto-enter Triage Focus Mode when critical alerts fire on load</span>
+          </label>
+          <div class="form-grid">
+            <label>SSE Live Update Mode
+              <select id="settings-sse-mode" class="ctrl-select">
+                <option value="delta">Delta Sync (Preserve View &amp; Tree)</option>
+                <option value="notify">Notify Banner Only</option>
+                <option value="paused">Paused</option>
+              </select>
+            </label>
+            <label>Active Data Adapter
+              <select id="settings-adapter-select" class="ctrl-select">
+                <option value="live_brain">Live Omnibus / Brain API</option>
+                <option value="mock_dev">Standalone Demo</option>
+                <option value="kubernetes_production">Kubernetes Harvester</option>
+                <option value="prometheus_loki">Prometheus &amp; Loki</option>
+              </select>
+            </label>
+          </div>
+          <div class="settings-row-box">
+            <h3>Upstream Connection &amp; Delegated Auth</h3>
+            <div id="settings-upstream-status" class="panel-meta">Checking upstream status...</div>
+            <div class="panel-actions">
+              <button type="button" id="btn-settings-open-signin" class="btn-secondary">Sign In / Delegated Token</button>
+              <button type="button" id="btn-settings-poll-ops" class="btn-secondary">Poll Live Health</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="dialog-auth-signin" class="modal-dialog" closedby="any" aria-labelledby="auth-signin-title">
+    <form id="auth-signin-form" class="modal-body" method="dialog">
+      <div class="modal-header">
+        <h2 id="auth-signin-title">Upstream Sign In (Delegated Token)</h2>
+        <button type="button" id="btn-close-auth-signin" class="btn-xs">Close</button>
+      </div>
+      <p class="muted-text">Provide a session-scoped delegated token for authenticated Omnibus / Brain sources. Stored in <code>sessionStorage</code> only for this tab.</p>
+      <div id="auth-signin-status" class="panel-meta">No delegated token set.</div>
+      <label class="block-label">Provider ID
+        <input id="auth-provider-input" class="ctrl-input" type="text" value="default" required>
+      </label>
+      <label class="block-label">Delegated Bearer Token
+        <input id="auth-token-input" class="ctrl-input" type="password" autocomplete="off" placeholder="Paste session bearer token...">
+      </label>
+      <div class="modal-footer">
+        <button type="button" id="btn-auth-signin-clear" class="btn-secondary">Clear Token</button>
+        <button type="submit" id="btn-auth-signin-save" class="btn-primary">Save &amp; Connect</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dialog-control-tower" class="modal-dialog ct-dialog" closedby="any" aria-labelledby="control-tower-title">
+    <div class="modal-header ct-header">
+      <div class="ct-title-group">
+        <h1 id="control-tower-title">Control Tower — Traffic &amp; Orchestration</h1>
+        <span id="ct-live-badge" class="badge-pill">Idle</span>
+      </div>
+      <div class="panel-actions ct-header-actions">
+        <button type="button" id="btn-ct-refresh" class="btn-secondary ct-header-btn">Refresh</button>
+        <button type="button" id="btn-close-control-tower" class="btn-secondary ct-header-btn ct-btn-close" autofocus>Close</button>
+      </div>
+    </div>
+    <div class="modal-body ct-body">
+
+      <div id="ct-kpi-grid" class="ct-kpi-grid" aria-label="Control Tower summary metrics"></div>
+
+      <div class="ct-toolbar">
+        <input id="ct-search-input" class="ctrl-input ct-search" type="search" placeholder="Filter jobs or runs..." aria-label="Filter jobs or runs" autocomplete="off">
+        <div class="ct-segmented" role="group" aria-label="Filter jobs by state">
+          <button type="button" id="ct-state-all" class="ct-seg-btn is-active" aria-pressed="true">All</button>
+          <button type="button" id="ct-state-enabled" class="ct-seg-btn" aria-pressed="false">Enabled</button>
+          <button type="button" id="ct-state-paused" class="ct-seg-btn" aria-pressed="false">Paused</button>
+        </div>
+        <select id="ct-tier-filter" class="ctrl-select ct-select" aria-label="Filter by execution tier">
+          <option value="">All tiers</option>
+          <option value="tier0_deterministic">Tier 0 (Deterministic)</option>
+          <option value="tier1_local_gpu">Tier 1 (Local GPU)</option>
+          <option value="tier2_cheap_frontier">Tier 2 (Cheap Frontier)</option>
+          <option value="tier3_high_frontier">Tier 3 (High Frontier)</option>
+        </select>
+        <select id="ct-status-filter" class="ctrl-select ct-select" aria-label="Filter runs by status">
+          <option value="">All statuses</option>
+          <option value="queued">Queued</option>
+          <option value="running">Running</option>
+          <option value="succeeded">Succeeded</option>
+          <option value="dry_run">Dry Run</option>
+          <option value="blocked">Blocked</option>
+          <option value="failed">Failed</option>
+          <option value="paused">Paused</option>
+          <option value="resumed">Resumed</option>
+        </select>
+        <div id="ct-action-status" class="panel-meta ct-action-status" role="status" aria-live="polite"></div>
+      </div>
+
+      <section class="ct-section" aria-labelledby="ct-jobs-heading">
+        <div class="ct-section-header">
+          <h2 id="ct-jobs-heading" class="ct-subheading">Registered Jobs &amp; Controls</h2>
+          <span id="ct-jobs-count" class="badge-pill">0</span>
+        </div>
+        <div tabindex="0" role="region" aria-labelledby="ct-jobs-caption" class="ct-table-wrapper">
+          <table id="ct-jobs-table" class="ct-table ct-jobs-table">
+            <caption id="ct-jobs-caption" class="sr-only">Registered Jobs &amp; Controls</caption>
+            <thead>
+              <tr>
+                <th scope="col">Job</th>
+                <th scope="col">Schedule</th>
+                <th scope="col">Tier Policy</th>
+                <th scope="col">Harness</th>
+                <th scope="col">State</th>
+                <th scope="col">Controls</th>
+              </tr>
+            </thead>
+            <tbody id="ct-jobs-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="ct-section ct-leases-bar" aria-labelledby="ct-leases-heading">
+        <h2 id="ct-leases-heading" class="ct-subheading">Active Scope Leases</h2>
+        <div id="ct-leases-list" class="ct-leases-list"></div>
+      </section>
+
+      <section class="ct-section" aria-labelledby="ct-runs-heading">
+        <div class="ct-section-header">
+          <h2 id="ct-runs-heading" class="ct-subheading">Live Traffic &amp; Run Receipts</h2>
+          <span id="ct-runs-count" class="badge-pill">0 events</span>
+        </div>
+        <div tabindex="0" role="region" aria-labelledby="ct-runs-caption" class="ct-table-wrapper ct-runs-wrapper">
+          <table id="ct-runs-table" class="ct-table ct-runs-table">
+            <caption id="ct-runs-caption" class="sr-only">Live Traffic &amp; Run Receipts</caption>
+            <thead>
+              <tr>
+                <th scope="col">Time</th>
+                <th scope="col">Job</th>
+                <th scope="col">Status</th>
+                <th scope="col">Tier</th>
+                <th scope="col">Harness / Model</th>
+                <th scope="col">Tokens / USD</th>
+                <th scope="col">Reason</th>
+              </tr>
+            </thead>
+            <tbody id="ct-runs-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </dialog>
+
+  <dialog id="dialog-node-studio" class="modal-dialog" closedby="any" aria-labelledby="node-studio-title">
     <form id="node-studio-form" class="modal-body" method="dialog">
       <div class="modal-header">
         <h2 id="node-studio-title">Node Studio — Unit Archetypes</h2>
@@ -204,7 +603,7 @@
     </form>
   </dialog>
 
-  <dialog id="dialog-workspace-layout" class="modal-dialog" aria-labelledby="layout-dialog-title">
+  <dialog id="dialog-workspace-layout" class="modal-dialog" closedby="any" aria-labelledby="layout-dialog-title">
     <div class="modal-body">
       <div class="modal-header">
         <h2 id="layout-dialog-title">Workspace Layout Loadout</h2>

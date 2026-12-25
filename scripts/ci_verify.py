@@ -77,12 +77,14 @@ def _tracked_files() -> list[Path]:
     return files
 
 
+_BINARY_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".woff", ".woff2", ".pdf", ".zip"})
+
+
 def check_lf_line_endings(files: list[Path]) -> list[str]:
     """Fail if any tracked text file contains CRLF bytes."""
-    binary_exts = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2", ".pdf", ".zip"}
     errors: list[str] = []
     for path in files:
-        if path.suffix.lower() in binary_exts:
+        if path.suffix.lower() in _BINARY_EXTS:
             continue
         try:
             raw = path.read_bytes()
@@ -110,6 +112,8 @@ def check_opsec_and_tool_hygiene(files: list[Path]) -> list[str]:
             errors.append(f"Forbidden data/secret file tracked: {rel}")
             continue
         if rel == Path(".gitlab-ci.yml") or rel == self_rel:
+            continue
+        if path.suffix.lower() in _BINARY_EXTS:
             continue
         try:
             text = path.read_text(encoding="utf-8", errors="ignore")
